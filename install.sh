@@ -53,7 +53,12 @@ get_app_dir() {
   APP_DIR="${APPFORGE_DIR:-$BASE/app}"
   if [ -d "$APP_DIR/.git" ]; then
     echo "Updating AppForge in $APP_DIR (git pull)..." >&2
-    git -C "$APP_DIR" pull --ff-only >&2
+    git -C "$APP_DIR" pull --ff-only >&2 || {
+      # The history was rewritten once (2026-11-29), so pull can't fast-forward: a clean copy moves to the new one.
+      [ -z "$(git -C "$APP_DIR" status --porcelain)" ] || { echo "git pull failed in $APP_DIR (it has local changes: commit or remove them)" >&2; exit 1; }
+      { git -C "$APP_DIR" fetch --depth 1 origin "$REF" && git -C "$APP_DIR" checkout -q -B "$REF" FETCH_HEAD; } >&2 \
+        || { echo "git pull failed in $APP_DIR" >&2; exit 1; }
+    }
   elif has git; then
     rm -rf "$APP_DIR"
     echo "Downloading AppForge to $APP_DIR (git clone)..." >&2

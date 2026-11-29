@@ -78,7 +78,13 @@ function Get-AppDir {
     if (Test-Path (Join-Path $dir ".git")) {
         Write-Host "Updating AppForge in $dir (git pull)..."
         Invoke-Native { git -C $dir pull --ff-only }
-        if ($LASTEXITCODE -ne 0) { throw "git pull failed in $dir" }
+        if ($LASTEXITCODE -ne 0) {
+            # The history was rewritten once (2026-11-29), so pull can't fast-forward: a clean copy moves to the new one.
+            if (git -C $dir status --porcelain) { throw "git pull failed in $dir (it has local changes: commit or remove them)" }
+            Invoke-Native { git -C $dir fetch --depth 1 origin $ref }
+            if ($LASTEXITCODE -eq 0) { Invoke-Native { git -C $dir checkout -q -B $ref FETCH_HEAD } }
+            if ($LASTEXITCODE -ne 0) { throw "git pull failed in $dir" }
+        }
     } elseif (Test-Command git) {
         if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
         Write-Host "Downloading AppForge to $dir (git clone)..."
