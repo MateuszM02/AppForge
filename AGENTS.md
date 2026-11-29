@@ -5,7 +5,7 @@ this repository; the user-facing docs are in README.md.
 
 ## Git
 
-- Commit as the owner: `MateuszM02 <96058912+MateuszM02@users.noreply.github.com>`. One logical change per commit; the message says
+- Commit as the owner: MateuszM02, with the e-mail from git config. One logical change per commit; the message says
   what changed and why.
 - Push only after the change is verified (build + relevant tests + the change itself exercised, e.g. with
   `npm run smoke` or a real client), and say what was verified.
