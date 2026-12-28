@@ -142,7 +142,7 @@ def lines_of(item, saved, limit, names, pool_size, tune):
     return [n["nameWithOwner"].lower() for n in shown], len(search.render(shown, limit))
 
 
-def main():
+def parse_args():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--refine", action="store_true", help="fetch and rank pools made with search.py --refine")
@@ -156,47 +156,72 @@ def main():
     ap.add_argument("--k", default="60,100,150,300")
     ap.add_argument("--names", type=int, default=0, help="of each K, this many shown as names only (0 = all full lines)")
     ap.add_argument("--split", default="even", choices=["even", "odd", "all"])
-    a = ap.parse_args()
+    return ap.parse_args()
+
+
+def resolve_pools_dir(a):
+    stem = os.path.splitext(os.path.basename(a.gold))[0]
+    base = "pools" if stem == "search-gold" else "pools-" + stem
+    return os.path.join(
+        CACHE,
+        base + ("-refine" if a.refine else "") + ("-agent" if a.agent else "") + (f"-{a.tag}" if a.tag else ""),
+    )
+
+
+def select_indices(gold, a):
+    if a.only:
+        return [int(x) for x in a.only.split(",")]
+    return [i for i in range(len(gold)) if a.split == "all" or (i % 2 == 0) == (a.split == "even")]
+
+
+def eval_variant(v, idx, gold, ks, names_cap):
+    pool_size, tune = variant(v)
+    rec = {k: [] for k in ks}
+    must = {k: [] for k in ks}
+    chars = {k: [] for k in ks}
+    pool_r, dropped = [], 0
+    for i in idx:
+        item = gold[i]
+        saved = json.load(open(os.path.join(POOLS, f"{i:02d}.json"), encoding="utf-8"))
+        g = {x.lower() for x in item["must_include"] + item["nice_to_have"]}
+        m = {x.lower() for x in item["must_include"]}
+        names = {n["nameWithOwner"].lower() for n in saved["pool"][:pool_size]}
+        pool_r.append(len(g & names) / len(g))
+        full, _ = lines_of(item, saved, 10 ** 6, 0, pool_size, tune)
+        dropped += len((g & names) - set(full))
+        for k in ks:
+            nm = names_cap if v != "base" and k > names_cap else 0
+            shown, c = lines_of(item, saved, k - nm, nm, pool_size, tune)
+            s = set(shown)
+            rec[k].append(len(g & s) / len(g))
+            must[k].append(len(m & s) / len(m))
+            chars[k].append(c)
+    avg = lambda xs: sum(xs) / len(xs)
+    cols = " | ".join(
+        f"@{k} {avg(rec[k]):.3f} must {avg(must[k]):.3f} ~{avg(chars[k]) / 4000:.1f}k tok" for k in ks
+    )
+    return f"{v[:40]:40s} pool {avg(pool_r):.3f} | {cols} | gold dropped {dropped}"
+
+
+def main():
+    a = parse_args()
     os.makedirs(os.path.join(CACHE, "gh"), exist_ok=True)
     os.makedirs(os.path.join(CACHE, "agent"), exist_ok=True)
     global POOLS, REFINE, AGENT, AGENT_FROM
     REFINE, AGENT = a.refine, a.agent or bool(a.agent_from)
-    stem = os.path.splitext(os.path.basename(a.gold))[0]
-    POOLS = os.path.join(CACHE, ("pools" if stem == "search-gold" else "pools-" + stem) + ("-refine" if a.refine else "")
-                         + ("-agent" if a.agent else "") + (f"-{a.tag}" if a.tag else ""))
+    POOLS = resolve_pools_dir(a)
     os.makedirs(POOLS, exist_ok=True)
     if a.agent_from:
         AGENT_FROM = POOLS.replace("-agent-" + a.tag, "-agent-" + a.agent_from)
     gold = json.load(open(a.gold, encoding="utf-8"))["prompts"]
-    if a.only:
-        idx = [int(x) for x in a.only.split(",")]
-    else:
-        idx = [i for i in range(len(gold)) if a.split == "all" or (i % 2 == 0) == (a.split == "even")]
+    idx = select_indices(gold, a)
     if a.fetch:
         with ThreadPoolExecutor(3) as ex:
             list(ex.map(lambda j: fetch(j, gold[j], a.pool), idx))
     ks = [int(k) for k in a.k.split(",")]
     print(f"{len(idx)} prompts ({a.only or a.split}); recall of gold (must+nice) per prompt; must = must-have recall")
     for v in a.variants.split():
-        pool_size, tune = variant(v)
-        rec = {k: [] for k in ks}; must = {k: [] for k in ks}; pool_r, chars, dropped = [], {k: [] for k in ks}, 0
-        for i in idx:
-            item = gold[i]
-            saved = json.load(open(os.path.join(POOLS, f"{i:02d}.json"), encoding="utf-8"))
-            nodes = saved["pool"]
-            g = {x.lower() for x in item["must_include"] + item["nice_to_have"]}; m = {x.lower() for x in item["must_include"]}
-            names = {n["nameWithOwner"].lower() for n in nodes[:pool_size]}
-            pool_r.append(len(g & names) / len(g))
-            full, _ = lines_of(item, saved, 10 ** 6, 0, pool_size, tune)
-            dropped += len((g & names) - set(full))
-            for k in ks:
-                nm = a.names if v != "base" and k > a.names else 0
-                shown, c = lines_of(item, saved, k - nm, nm, pool_size, tune)
-                s = set(shown)
-                rec[k].append(len(g & s) / len(g)); must[k].append(len(m & s) / len(m)); chars[k].append(c)
-        avg = lambda xs: sum(xs) / len(xs)
-        print(f"{v[:40]:40s} pool {avg(pool_r):.3f} | " + " | ".join(
-            f"@{k} {avg(rec[k]):.3f} must {avg(must[k]):.3f} ~{avg(chars[k]) / 4000:.1f}k tok" for k in ks) + f" | gold dropped {dropped}")
+        print(eval_variant(v, idx, gold, ks, a.names))
 
 
 if __name__ == "__main__":

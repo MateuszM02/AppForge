@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeAtomic } from './fs-utils.js';
 import { paths } from './paths.js';
 
 export interface SkillSourceConfig {
@@ -217,8 +218,7 @@ export function setSetting(dotted: string, raw: unknown): unknown {
     cur = cur[p] as Record<string, unknown>;
   }
   cur[parts[parts.length - 1]!] = value;
-  fs.mkdirSync(path.dirname(paths.config), { recursive: true });
-  fs.writeFileSync(paths.config, JSON.stringify(file, null, 2) + '\n');
+  writeAtomic(paths.config, JSON.stringify(file, null, 2) + '\n');
   loadConfig(true);
   return value;
 }

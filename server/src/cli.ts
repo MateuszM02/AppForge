@@ -2,6 +2,7 @@
 // `appforge`: the MCP server (`appforge serve`, what MCP clients run) and a few commands for people.
 
 import { setSetting, getSetting, loadConfig } from './config.js';
+import { dirSize } from './fs-utils.js';
 import { dataDir, paths } from './paths.js';
 import { VERSION } from './version.js';
 
@@ -204,11 +205,7 @@ async function offerCleanup(profile: import('./models.js').ProfileName): Promise
   const llms = path.join(paths.models, m.LEGACY_LLM_DIR);
   if (fs.existsSync(llms)) unused.push(llms);
   if (!unused.length) return;
-  const size = (p: string): number => {
-    const st = fs.statSync(p);
-    return st.isDirectory() ? fs.readdirSync(p).reduce((sum, f) => sum + size(path.join(p, f)), 0) : st.size;
-  };
-  const gb = unused.reduce((sum, p) => sum + size(p), 0) / 1e9;
+  const gb = unused.reduce((sum, p) => sum + dirSize(p), 0) / 1e9;
   const nonInteractive =
     !process.stdin.isTTY ||
     process.env.APPFORGE_AUTO_INSTALL === '1' ||

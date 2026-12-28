@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { writeAtomic } from './fs-utils.js';
 import { repoRoot } from './paths.js';
 
 export const SERVER_NAME = 'appforge';
@@ -92,8 +93,7 @@ function editJson(file: string, edit: (doc: Record<string, unknown>) => boolean)
   const doc = (raw.trim() ? parseJsonc(raw) : {}) as Record<string, unknown>;
   if (!edit(doc)) return 'unchanged';
   if (exists) fs.copyFileSync(file, `${file}.appforge-backup`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(doc, null, '\t') + '\n');
+  writeAtomic(file, JSON.stringify(doc, null, '\t') + '\n');
   return 'changed';
 }
 

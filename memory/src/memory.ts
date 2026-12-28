@@ -23,6 +23,8 @@ import {
 } from './hippo.js';
 import { STARTER } from './starter.js';
 import { FORMAT_MD } from './format.js';
+import { appendArchive, round, writeMemoryIndex } from './archive.js';
+import { dirSize, writeAtomic } from '../../server/src/fs-utils.js';
 
 export const MEMORY_KINDS = ['preference', 'lesson', 'decision', 'fact', 'pattern', 'pitfall'] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
@@ -157,8 +159,7 @@ export class MemoryService {
   private rememberProject(p: ProjectRef): void {
     const root = this.projectRoot(p.key);
     const file = path.join(root, 'PROJECT.json');
-    fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(p, null, 2) + '\n');
+    writeAtomic(file, JSON.stringify(p, null, 2) + '\n');
     try {
       this.projectCache.set(p.key, { mtimeMs: fs.statSync(file).mtimeMs, ref: p });
     } catch {
@@ -428,68 +429,12 @@ export class MemoryService {
   }
 
   private archive(item: MemoryItem): void {
-    const dir = path.join(this.dir, 'archive');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${new Date().toISOString().slice(0, 7)}.md`);
-    const where = item.scope === 'global' ? 'global' : `project ${item.project}`;
-    const block = [
-      `## ${item.title}`,
-      '',
-      `- id: ${item.id} (${where}), kind: ${item.kind}, tags: ${item.tags.join(', ') || '-'}`,
-      `- created ${item.created}, last used ${item.lastUsed}, uses ${item.uses}, strength ${item.strength}`,
-      `- archived ${new Date().toISOString()} because the memory limit was reached`,
-      '',
-      item.body,
-      '',
-    ].join('\n');
-    if (!fs.existsSync(file)) fs.writeFileSync(file, '# Archived AppForge memories\n\nEvicted by the size limit; not searched. Restore one by writing it again with memory_write.\n\n');
-    fs.appendFileSync(file, block + '\n');
+    appendArchive(this.dir, item);
   }
 
   // ---- INDEX.md ---------------------------------------------------------------------------------------------
 
   writeIndex(): void {
-    try {
-      const items = this.list().sort((a, b) => b.strength - a.strength);
-      const limits = this.limits();
-      const groups = new Map<string, MemoryItem[]>();
-      for (const i of items) {
-        const k = i.scope === 'global' ? 'Global' : `Project: ${i.project}`;
-        groups.set(k, [...(groups.get(k) ?? []), i]);
-      }
-      const lines = [
-        '# AppForge memory index',
-        '',
-        `Generated ${new Date().toISOString()}. ${items.length} active memories (limit ${limits.maxEntries} entries / ${limits.maxMB} MB).`,
-        'Each line: [kind] title, id, strength (0-1), file. The format of the files is described in FORMAT.md.',
-        '',
-      ];
-      for (const [group, list] of groups) {
-        lines.push(`## ${group}`, '');
-        for (const i of list) lines.push(`- [${i.kind}] ${i.title} | ${i.id} | ${i.strength}${i.pinned ? ' | pinned' : ''} | ${i.file}`);
-        lines.push('');
-      }
-      fs.writeFileSync(path.join(this.dir, 'INDEX.md'), lines.join('\n'));
-    } catch {
-      // the index is a convenience; never fail a write because of it
-    }
+    writeMemoryIndex(this.dir, this.list(), this.limits());
   }
-}
-
-function round(n: number, digits = 2): number {
-  const f = 10 ** digits;
-  return Math.round(n * f) / f;
-}
-
-function dirSize(dir: string): number {
-  let total = 0;
-  try {
-    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, d.name);
-      total += d.isDirectory() ? dirSize(p) : fs.statSync(p).size;
-    }
-  } catch {
-    // missing folder
-  }
-  return total;
 }
