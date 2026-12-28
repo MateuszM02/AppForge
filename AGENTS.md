@@ -16,7 +16,7 @@ this repository; the user-facing docs are in README.md.
 - The version lives only in `package.json`. **Every commit that changes the app** (anything except docs, tests
   and these rule files) bumps it: `0.1.0` -> `0.2.0` (or `0.1.1` for a fix). The installers rebuild only when it
   changed, and running servers warn when the folder or GitHub has a newer one.
-- Keep `plugin/.claude-plugin/plugin.json` at the same version.
+- Keep `plugin/.claude-plugin/plugin.json` at the same version, and add a matching `## X.Y.Z` heading in `CHANGELOG.md`.
 - For Claude Code, `.claude/hooks/version-gate.py` checks this on `git commit`: an app change needs a version newer
   than the pushed one, with `package-lock.json` and `plugin.json` equal to it. It compares against the pushed
   version, so it catches a missing bump before each push rather than in every commit.
@@ -35,7 +35,9 @@ this repository; the user-facing docs are in README.md.
 
 ```
 npm ci && npm run build      # Node 22.16+; the installer's private Node is in %LOCALAPPDATA%\AppForge\node
+npm run typecheck            # strict tsc check without emitting
 npm test                     # unit tests, seconds
+python3 -I "$AGENTIC_CONTEXT_DIR/.rulesync/skills/cross-os-cli-kit/scripts/check_cli_parity.py" .
 node scripts/smoke.mjs <groups>   # memory skills repos browser forge; real services; temp data folder
 node scripts/eval-search.mjs      # repo_search quality on tests/search-gold.json; GitHub answers and model outputs are cached
 ```

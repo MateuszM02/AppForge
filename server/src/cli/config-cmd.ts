@@ -1,0 +1,55 @@
+// `appforge config` subcommand handler (list with diff/env markers, get, set, reset, path).
+
+import { configDiff, getSetting, loadConfig, resetSetting, setSetting } from '../config.js';
+import { paths } from '../paths.js';
+
+export async function runConfig(sub: string | undefined, rest: string[]): Promise<number> {
+  const wantJson = rest.includes('--json');
+  const args = rest.filter((a) => a !== '--json');
+  switch (sub) {
+    case 'get': {
+      if (!args[0]) {
+        console.error('Usage: appforge config get <key> [--json]');
+        return 2;
+      }
+      console.log(JSON.stringify(getSetting(args[0]), null, wantJson ? 0 : 2));
+      return 0;
+    }
+    case 'set': {
+      if (!args[0] || args[1] === undefined) {
+        console.error('Usage: appforge config set <key> <value>');
+        return 2;
+      }
+      const raw = args.slice(1).join(' ');
+      const value = /^[[{]/.test(raw.trim()) ? JSON.parse(raw) : raw;
+      console.log(`${args[0]} = ${JSON.stringify(setSetting(args[0], value))}`);
+      return 0;
+    }
+    case 'reset': {
+      const target = args[0] ?? 'all';
+      resetSetting(target);
+      console.log(target === 'all' ? 'Reset all settings to defaults.' : `Reset ${target} to default.`);
+      return 0;
+    }
+    case 'path':
+      console.log(paths.config);
+      return 0;
+    case 'list':
+    case undefined: {
+      if (wantJson) {
+        console.log(JSON.stringify(loadConfig(), null, 2));
+        return 0;
+      }
+      const rows = configDiff();
+      for (const r of rows) {
+        const mark = r.modified ? '*' : ' ';
+        const env = r.envVar ? `  [env: ${r.envVar}]` : '';
+        console.log(`${mark} ${r.key} = ${JSON.stringify(r.value)}${env}`);
+      }
+      return 0;
+    }
+    default:
+      console.error(`Unknown config subcommand "${sub}". Use: list, get, set, reset, path.`);
+      return 2;
+  }
+}

@@ -5,6 +5,7 @@ have a newer version than the pushed branch (@{u}), and package-lock.json and pl
 match it. One bump per push is enough. Denies with a one-line reason; costs nothing when the rule holds.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,10 @@ try:
                 why = f"this commit changes the app but package.json is still {pushed}, as pushed. Bump it (AGENTS.md)."
             elif len(set(now.values())) > 1:
                 why = "versions differ: " + ", ".join(f"{f} {v}" for f, v in now.items()) + ". Keep them equal."
+            else:
+                changelog = open(f"{root}/CHANGELOG.md", encoding="utf-8").read() if os.path.exists(f"{root}/CHANGELOG.md") else ""
+                if changelog and not re.search(rf"^##\s+{re.escape(str(now['package.json']))}\b", changelog, re.M):
+                    why = f"CHANGELOG.md is missing a '## {now['package.json']}' heading."
             if why:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                          "permissionDecisionReason": f"version gate: {why}"}}))

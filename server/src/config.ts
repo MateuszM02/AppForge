@@ -222,3 +222,58 @@ export function setSetting(dotted: string, raw: unknown): unknown {
   loadConfig(true);
   return value;
 }
+
+/** Removes a single override (or resets all settings to defaults) from config.json. */
+export function resetSetting(dottedOrAll: string): void {
+  if (dottedOrAll === 'all') {
+    fs.rmSync(paths.config, { force: true });
+    loadConfig(true);
+    return;
+  }
+  // Validate key exists in DEFAULTS.
+  walk(structuredClone(DEFAULTS), dottedOrAll);
+  const file = readFileConfig() as Record<string, unknown>;
+  const parts = dottedOrAll.split('.');
+  let cur: Record<string, unknown> = file;
+  for (const p of parts.slice(0, -1)) {
+    if (!isObject(cur[p])) {
+      loadConfig(true);
+      return;
+    }
+    cur = cur[p] as Record<string, unknown>;
+  }
+  delete cur[parts[parts.length - 1]!];
+  if (Object.keys(file).length === 0) fs.rmSync(paths.config, { force: true });
+  else writeAtomic(paths.config, JSON.stringify(file, null, 2) + '\n');
+  loadConfig(true);
+}
+
+export interface ConfigEntryDiff {
+  key: string;
+  value: unknown;
+  modified: boolean;
+  envVar: string | null;
+}
+
+/** Flattened view of settings with file-override (`*`) and environment-override (`envVar`) markers. */
+export function configDiff(): ConfigEntryDiff[] {
+  const effective = loadConfig() as unknown as Record<string, unknown>;
+  const fileCfg = readFileConfig() as Record<string, unknown>;
+  const out: ConfigEntryDiff[] = [];
+  const visit = (prefix: string, eff: unknown, fileObj: unknown, envKey: string) => {
+    if (isObject(eff)) {
+      for (const [k, v] of Object.entries(eff)) {
+        const nextKey = prefix ? `${prefix}.${k}` : k;
+        const nextEnv = envKey ? `${envKey}_${k.toUpperCase()}` : `APPFORGE_${k.toUpperCase()}`;
+        const nextFile = isObject(fileObj) ? fileObj[k] : undefined;
+        if (isObject(v)) visit(nextKey, v, nextFile, nextEnv);
+        else {
+          const envActive = !Array.isArray(v) && process.env[nextEnv] !== undefined;
+          out.push({ key: nextKey, value: v, modified: nextFile !== undefined, envVar: envActive ? nextEnv : null });
+        }
+      }
+    }
+  };
+  visit('', effective, fileCfg, '');
+  return out;
+}

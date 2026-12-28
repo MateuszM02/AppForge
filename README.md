@@ -68,9 +68,16 @@ appforge doctor
 
 ## Update
 
-Run the install command again. It updates the code (`git pull` or a fresh download) and rebuilds only when the
-version changed. When the server starts it also checks GitHub and writes a notice to the MCP output log when a
-newer version exists; `appforge update-check` asks on demand.
+Run the install command again, or run:
+
+```
+appforge update [--dry-run] [--force]
+```
+
+It updates the code (`git pull --ff-only`, or a fresh download for ZIP installs), rebuilds only when the version changed,
+updates `install-manifest.json`, and prints delta notes from [CHANGELOG.md](CHANGELOG.md). When the server starts it
+also checks GitHub and writes a notice to the MCP output log when a newer version exists; `appforge update-check` asks
+on demand.
 
 ## Uninstall
 
@@ -82,10 +89,12 @@ irm https://raw.githubusercontent.com/MateuszM02/AppForge/main/uninstall.ps1 | i
 sh ~/.local/share/appforge/app/uninstall.sh     # macOS: ~/Library/Application\ Support/AppForge/app/uninstall.sh
 ```
 
-It removes the VS Code / Claude Code registrations, the `appforge` command, the private Node.js, the downloaded
-code, caches, models and browser profiles. It asks first (Enter = yes) before deleting your **memory and
-settings**, and before deleting the Camoufox download (other tools may share it). A folder you cloned yourself is
-left alone.
+Or run `appforge uninstall [-y|--yes] [--keep-data] [--purge-data] [--keep-browser] [--home DIR]`. It removes the
+VS Code / Claude Code registrations, the `appforge` command, shell completions, the private Node.js, the downloaded
+code, caches, models, browser profiles, `install-manifest.json`, and the managed shell-profile PATH/completion lines.
+Your **memory and settings** (`memory/`, `config.json`, and on Windows `APPFORGE_HOME` / `APPFORGE_MEMORY_DIR`) are
+**kept by default**; pass `--purge-data` (`-PurgeData` on Windows) or answer `y` explicitly to delete them. A folder
+you cloned yourself is left alone.
 
 ## Use
 
@@ -107,12 +116,20 @@ agent picks up on its own (see [plugin/](plugin/)).
 Commands for you (in a terminal):
 
 ```
-appforge doctor                    what works, what is missing
-appforge memory stats | list | consolidate | reset [--empty]
-appforge config set memory.maxEntries 300
-appforge skills sync --force
-appforge setup [browser|models]    (re)download the browser or models
-appforge register | unregister     add / remove AppForge in VS Code and Claude Code
+appforge version [--json]                          version, git commit/branch, manifest drift
+appforge status [--json]                           full component status (same as forge_status)
+appforge doctor [--fix] [--json] [--home DIR]      health checks (--fix repairs safe drift)
+appforge update [--dry-run] [--force] [--quiet-notes]
+appforge update-check                              compare with GitHub
+appforge uninstall [-y|--yes] [--keep-data] [--purge-data] [--keep-browser] [--home DIR]
+appforge completion <zsh|bash|pwsh>                print shell completion script
+appforge memory stats|list|recall|read|write|forget|consolidate|reindex|reset [--empty]|path [--json]
+appforge skills sync [--force]|list|search|get|install|lint|sources [--json]
+appforge repos search|details|compare|tree|read [--json]
+appforge config list|get <key>|set <key> <value>|reset <key|all>|path [--json]
+appforge setup [browser|models|all] [small|balanced|best]
+appforge register | unregister [vscode|claude|all]
+appforge help [command]
 ```
 
 ## Tools

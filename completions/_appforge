@@ -1,0 +1,116 @@
+#compdef appforge
+
+_appforge() {
+  local -a commands subcmds flags
+  local cur="${words[CURRENT]:-}"
+  local prev="${words[CURRENT-1]:-}"
+
+  commands=(
+    'serve:run the MCP server on stdio'
+    'version:show version, commit/branch, and manifest drift'
+    'status:show installed components and status'
+    'doctor:run health checks (--fix repairs safe drift)'
+    'update:pull updates and rebuild'
+    'update-check:compare with the newest version on GitHub'
+    'uninstall:remove managed setup (keeps data by default)'
+    'completion:print shell completion script'
+    'register:add AppForge to MCP clients'
+    'unregister:remove AppForge from MCP clients'
+    'setup:download Camoufox browser and repo-search models'
+    'config:inspect or modify settings'
+    'memory:manage local AppForge memory'
+    'skills:search, inspect, lint, and install skills'
+    'repos:search and inspect GitHub repositories'
+    'help:show help for a command'
+  )
+
+  if (( CURRENT == 2 )); then
+    if [[ "$cur" == -* ]]; then
+      flags=('-h:show help' '--help:show help' '-v:show version' '--version:show version')
+      _describe -t flags 'flag' flags
+    else
+      _describe -t commands 'appforge command' commands
+    fi
+    return
+  fi
+
+  case "$prev" in
+    --home|--project) _files -/; return ;;
+  esac
+
+  case "${words[2]:-}" in
+    version|status)
+      flags=('--json:output JSON')
+      _describe -t flags 'flag' flags
+      ;;
+    doctor)
+      flags=('--fix:repair safe drift' '--json:output JSON' '--home:override APPFORGE_HOME')
+      _describe -t flags 'flag' flags
+      ;;
+    update)
+      flags=('--dry-run:preview changes' '--force:discard local edits' '--quiet-notes:skip changelog notes')
+      _describe -t flags 'flag' flags
+      ;;
+    uninstall)
+      flags=('-y:skip prompts' '--yes:skip prompts' '--keep-data:keep memory and config' '--purge-data:delete memory and config' '--keep-browser:keep Camoufox cache' '--home:override APPFORGE_HOME')
+      _describe -t flags 'flag' flags
+      ;;
+    completion)
+      subcmds=('zsh:Zsh completion' 'bash:Bash completion' 'pwsh:PowerShell completion')
+      _describe -t subcmds 'shell' subcmds
+      ;;
+    register|unregister)
+      subcmds=('all:all supported clients' 'vscode:VS Code' 'claude:Claude Code')
+      _describe -t subcmds 'client' subcmds
+      ;;
+    setup)
+      if (( CURRENT == 3 )); then
+        subcmds=('all:browser and models' 'browser:Camoufox browser' 'models:repo-search models')
+        _describe -t subcmds 'target' subcmds
+      elif (( CURRENT == 4 )); then
+        subcmds=('small:0.2 GB CPU-friendly' 'balanced:1.2 GB' 'best:2.6 GB highest quality')
+        _describe -t subcmds 'profile' subcmds
+      fi
+      ;;
+    config)
+      if (( CURRENT == 3 )); then
+        subcmds=('list:show all settings' 'get:read a setting' 'set:update a setting' 'reset:reset a setting or all' 'path:print config.json path')
+        _describe -t subcmds 'config subcommand' subcmds
+      else
+        flags=('--json:output JSON')
+        _describe -t flags 'flag' flags
+      fi
+      ;;
+    memory)
+      if (( CURRENT == 3 )); then
+        subcmds=('stats:memory usage stats' 'list:list memories' 'recall:search memories' 'read:read one memory' 'write:write a memory' 'forget:delete a memory' 'consolidate:merge and prune' 'reindex:rebuild INDEX.md' 'reset:clear memories' 'path:print memory path')
+        _describe -t subcmds 'memory subcommand' subcmds
+      else
+        flags=('--scope:global, project, or all' '--project:project dir or name' '--limit:max items' '--budget:token budget' '--kind:memory kind' '--title:memory title' '--body:memory body' '--tags:comma-separated tags' '--pinned:pin memory' '--empty:do not re-seed starter pack' '--json:output JSON')
+        _describe -t flags 'flag' flags
+      fi
+      ;;
+    skills)
+      if (( CURRENT == 3 )); then
+        subcmds=('sync:sync skill sources' 'list:list sources and counts' 'search:search catalog' 'get:inspect item' 'show:inspect item' 'install:install skill or plugin' 'lint:lint local SKILL.md' 'sources:manage sources')
+        _describe -t subcmds 'skills subcommand' subcmds
+      else
+        flags=('--force:force full sync' '--kind:item kind' '--source:source key' '--limit:max results' '--client:target client' '--scope:user or project' '--project:project dir' '--overwrite:overwrite existing' '--accept-risks:allow flagged skills' '--json:output JSON')
+        _describe -t flags 'flag' flags
+      fi
+      ;;
+    repos)
+      if (( CURRENT == 3 )); then
+        subcmds=('search:semantic repo search' 'details:inspect repository' 'compare:compare repositories' 'tree:list repository files' 'read:read repository file')
+        _describe -t subcmds 'repos subcommand' subcmds
+      else
+        flags=('--language:programming language' '--license:SPDX license ids' '--min-stars:minimum stars' '--pushed-within:days since push' '--wait:wait seconds' '--path:tree subpath' '--depth:tree depth' '--ref:git ref' '--json:output JSON')
+        _describe -t flags 'flag' flags
+      fi
+      ;;
+    help)
+      _describe -t commands 'appforge command' commands
+      ;;
+  esac
+}
+_appforge "$@"

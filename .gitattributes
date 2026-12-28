@@ -1,6 +1,10 @@
 * text=auto
 *.sh text eol=lf
 *.ps1 text eol=crlf
+*.ts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.py text eol=lf
+completions/* text eol=lf
 *.json text eol=lf
-# Vendored upstream code stays byte-for-byte as published (see */UPSTREAM.md)
-**/upstream/** -text
+*.md text eol=lf

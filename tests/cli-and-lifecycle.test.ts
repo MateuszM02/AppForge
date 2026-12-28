@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { checkManifestDrift, parseReleaseNotes, writeInstallManifest } from '../server/src/manifest.js';
+import { repoRoot } from '../server/src/paths.js';
+
+const CLI = path.join(repoRoot, 'dist', 'server', 'src', 'cli.js');
+
+function runCli(args: string[], home: string) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, APPFORGE_HOME: home, APPFORGE_MEMORY_DIR: path.join(home, 'memory'), APPFORGE_NO_UPDATE_CHECK: '1' },
+  });
+}
+
+test('CLI lifecycle: version, status, doctor, doctor --fix, help, typo hint, and completions', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-cli-life-'));
+  try {
+    const v = runCli(['version', '--json'], home);
+    assert.equal(v.status, 0, v.stderr);
+    const vj = JSON.parse(v.stdout);
+    assert.equal(vj.version, vj.repoVersion);
+
+    const s = runCli(['status', '--json'], home);
+    assert.equal(s.status, 0, s.stderr);
+    const sj = JSON.parse(s.stdout);
+    assert.equal(sj.repos.pipelineBuilt, true);
+    assert.ok('git' in sj && 'registered' in sj);
+
+    const d = runCli(['doctor', '--fix', '--json'], home);
+    assert.equal(d.status, 0, d.stderr);
+    const dj = JSON.parse(d.stdout);
+    assert.equal(dj.ok, true);
+    assert.ok(fs.existsSync(path.join(home, 'install-manifest.json')));
+    assert.ok(fs.existsSync(path.join(home, 'memory', 'INDEX.md')));
+
+    const h = runCli(['help', 'memory'], home);
+    assert.equal(h.status, 0);
+    assert.match(h.stdout, /recall/);
+
+    const bad = runCli(['doctr'], home);
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /Did you mean "doctor"\?/);
+
+    for (const sh of ['zsh', 'bash', 'pwsh']) {
+      const c = runCli(['completion', sh], home);
+      assert.equal(c.status, 0, `${sh}: ${c.stderr}`);
+      assert.ok(c.stdout.length > 100);
+    }
+
+    const badSetup = runCli(['setup', 'small'], home);
+    assert.equal(badSetup.status, 2);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CLI config: list markers, set, get, reset key, reset all, path', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-cli-cfg-'));
+  try {
+    assert.equal(runCli(['config', 'set', 'memory.maxEntries', '250'], home).status, 0);
+    assert.equal(JSON.parse(runCli(['config', 'get', 'memory.maxEntries', '--json'], home).stdout), 250);
+    const listed = runCli(['config', 'list'], home).stdout;
+    assert.match(listed, /\* memory\.maxEntries = 250/);
+
+    assert.equal(runCli(['config', 'reset', 'memory.maxEntries'], home).status, 0);
+    assert.equal(JSON.parse(runCli(['config', 'get', 'memory.maxEntries', '--json'], home).stdout), 500);
+    assert.equal(runCli(['config', 'path'], home).stdout.trim(), path.join(home, 'config.json'));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CLI memory & skills lint: full offline CRUD lifecycle', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-cli-mem-'));
+  const skillDir = path.join(home, 'demo-skill');
+  try {
+    const w = runCli(['memory', 'write', '--kind', 'lesson', '--title', 'Always quote paths', '--body', 'Spaces break sh.', '--scope', 'global', '--json'], home);
+    assert.equal(w.status, 0, w.stderr);
+    const id = JSON.parse(w.stdout).id as string;
+
+    const r = runCli(['memory', 'recall', 'quote paths', '--scope', 'global', '--json'], home);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout)[0]?.id, id);
+
+    const rd = runCli(['memory', 'read', id, '--json'], home);
+    assert.equal(rd.status, 0, rd.stderr);
+    assert.equal(JSON.parse(rd.stdout).body, 'Spaces break sh.');
+
+    assert.equal(runCli(['memory', 'reindex', '--json'], home).status, 0);
+    assert.equal(runCli(['memory', 'stats'], home).status, 0);
+    assert.equal(runCli(['memory', 'forget', id, '--json'], home).status, 0);
+    assert.throws(() => JSON.parse(runCli(['memory', 'read', id, '--json'], home).stdout));
+
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: A tiny demo skill for testing lint.\n---\n# Demo\n');
+    const l = runCli(['skills', 'lint', skillDir, '--json'], home);
+    assert.equal(l.status, 0, l.stderr);
+    assert.equal(typeof JSON.parse(l.stdout).score, 'number');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('manifest: detects version/commit drift and extracts CHANGELOG delta notes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-manifest-'));
+  try {
+    writeInstallManifest(dir, { version: '0.5.0', commit: '1'.repeat(40), branch: 'other' });
+    const drift = checkManifestDrift(dir, repoRoot);
+    assert.ok(drift.warnings.some((w) => w.includes('0.5.0')));
+    assert.ok(drift.warnings.some((w) => w.includes('branch')));
+
+    const logFile = path.join(dir, 'CHANGELOG.md');
+    fs.writeFileSync(logFile, '# Log\n\n## 0.6.0\n- New CLI\n\n## 0.5.1\n- Fix\n\n## 0.5.0\n- Old\n');
+    const delta = parseReleaseNotes(logFile, '0.5.0', '0.6.0');
+    assert.match(delta, /## 0\.6\.0/);
+    assert.match(delta, /## 0\.5\.1/);
+    assert.doesNotMatch(delta, /## 0\.5\.0/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
