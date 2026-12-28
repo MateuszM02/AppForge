@@ -13,6 +13,11 @@ export function skillBrowser(): SkillBrowser {
   return browser;
 }
 
+export function closeSkillBrowser(): void {
+  browser?.close();
+  browser = null;
+}
+
 const KINDS = ['skill', 'plugin', 'command', 'agent', 'mcp'] as const;
 
 function short(d: string, n = 220): string {

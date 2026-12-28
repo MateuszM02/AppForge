@@ -27,6 +27,8 @@ export function skillDirs(client: Client, projectDir: string | null): { user: st
     case 'codex':
     case 'generic':
       return { user: path.join(home, '.agents', 'skills'), project: p('.agents/skills') };
+    default:
+      throw new Error(`Unknown client "${String(client)}": use ${CLIENTS.join(', ')}.`);
   }
 }
 
@@ -112,15 +114,20 @@ export async function installSkillFiles(
     if (/^(scripts|hooks)\/|\.mcp\.json$/i.test(rel) || /\.(sh|ps1|py|js|mjs|cjs|bat|cmd|exe)$/i.test(rel)) executableFiles++;
     safeEntries.push({ filePath: f.path, target });
   }
-  await mapPool(safeEntries, 8, async ({ filePath, target }) => {
-    const buf = await ghRawBuffer(loc.owner, loc.repo, sha, filePath);
-    if (!buf) return;
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, buf);
-  });
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.renameSync(tmp, dest);
+  try {
+    await mapPool(safeEntries, 8, async ({ filePath, target }) => {
+      const buf = await ghRawBuffer(loc.owner, loc.repo, sha, filePath);
+      if (!buf) return;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, buf);
+    });
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.renameSync(tmp, dest);
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  }
   return {
     installed: true,
     kind: 'skill',

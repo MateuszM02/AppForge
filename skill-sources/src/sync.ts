@@ -212,8 +212,12 @@ export function pluginLocation(src: SkillSourceConfig, sha: string, p: Marketpla
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return null;
-  const { owner, repo } = parseRepo(parsed.pathname.replace(/^\/+/, ''));
-  return { owner, repo, ref: s.sha ?? s.ref ?? 'HEAD', path: (s.path ?? '').replace(/^\.\/?/, '').replace(/\/$/, '') };
+  try {
+    const { owner, repo } = parseRepo(parsed.pathname.replace(/^\/+/, ''));
+    return { owner, repo, ref: s.sha ?? s.ref ?? 'HEAD', path: (s.path ?? '').replace(/^\.\/?/, '').replace(/\/+$/, '') };
+  } catch {
+    return null;
+  }
 }
 
 async function marketplaceItems(src: SkillSourceConfig, sha: string, tree: TreeEntry[]): Promise<CatalogItem[]> {
@@ -249,8 +253,9 @@ async function marketplaceItems(src: SkillSourceConfig, sha: string, tree: TreeE
       const added: CatalogItem[] = [];
       if (p.skills?.length) {
         for (const s of p.skills) {
-          const dir = [loc.path, s.replace(/^\.\/?/, '')].filter(Boolean).join('/');
-          added.push(...(await skillsUnder(src, sha, tree, dir + '/', p.name, `${src.key}/`, idx)));
+          const clean = s.replace(/^\.\/?/, '').replace(/\/+$/, '');
+          const dir = [loc.path, clean].filter(Boolean).join('/');
+          added.push(...(await skillsUnder(src, sha, tree, dir ? dir + '/' : '', p.name, `${src.key}/`, idx)));
         }
       } else {
         added.push(...(await pluginComponents(src, sha, tree, loc.path, p.name, idx)));

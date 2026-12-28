@@ -63,6 +63,23 @@ await build({
 });
 console.log('built dist/reporadar/headless.mjs');
 
-// The version this build is of: `appforge` compares it with package.json to spot a pull without a re-install.
+// The version and runtime ABI this build is of: installers rebuild if any of these change.
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-fs.writeFileSync(path.join(root, 'dist', 'build.json'), JSON.stringify({ version, builtAt: new Date().toISOString() }, null, 2) + '\n');
+fs.writeFileSync(
+  path.join(root, 'dist', 'build.json'),
+  JSON.stringify(
+    {
+      version,
+      nodeMajor: Number(process.versions.node.split('.')[0]),
+      platform: process.platform,
+      arch: process.arch,
+      builtAt: new Date().toISOString(),
+    },
+    null,
+    2,
+  ) + '\n',
+);
+const cliBin = path.join(root, 'dist', 'server', 'src', 'cli.js');
+if (process.platform !== 'win32' && fs.existsSync(cliBin)) {
+  fs.chmodSync(cliBin, 0o755);
+}

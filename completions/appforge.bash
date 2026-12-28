@@ -46,6 +46,8 @@ _appforge_completions() {
     skills)
       if [[ "$COMP_CWORD" -eq 2 ]]; then
         COMPREPLY=( $(compgen -W "sync list search get show install lint sources" -- "$cur") )
+      elif [[ "$COMP_CWORD" -eq 3 && "${COMP_WORDS[2]:-}" == "sources" ]]; then
+        COMPREPLY=( $(compgen -W "list add enable disable remove" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "--force --kind --source --limit --client --scope --project --overwrite --accept-risks --json" -- "$cur") )
       fi

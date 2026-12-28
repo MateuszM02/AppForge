@@ -32,7 +32,11 @@ function Confirm-DefaultNo([string]$question) {
 }
 
 function Remove-IfThere([string]$path) {
-    if (Test-Path $path) { Remove-Item -Recurse -Force $path -ErrorAction SilentlyContinue; Write-Host "Removed $path" }
+    if (Test-Path $path) {
+        Remove-Item -Recurse -Force $path -ErrorAction SilentlyContinue
+        if (-not (Test-Path $path)) { Write-Host "Removed $path" }
+        else { Write-Host "Deferred removal of locked path: $path" }
+    }
 }
 
 function Write-Utf8NoBom([string]$path, [string]$content) {
@@ -45,7 +49,9 @@ foreach ($d in @($PSScriptRoot, (Join-Path $base "app"))) {
     if ($d -and (Test-Path (Join-Path $d "dist\server\src\cli.js"))) { $cli = Join-Path $d "dist\server\src\cli.js"; break }
 }
 $node = Join-Path $nodeDir "node.exe"
-if ($cli -and (Test-Path $node)) {
+if ($HomeDir -or $env:APPFORGE_HOME) {
+    Write-Host "Skipped client unregister because -HomeDir / APPFORGE_HOME was specified."
+} elseif ($cli -and (Test-Path $node)) {
     & $node $cli unregister all
 } else {
     Write-Host "AppForge's CLI is not there; remove 'appforge' from VS Code's mcp.json and 'claude mcp remove appforge' by hand if needed."
@@ -71,10 +77,12 @@ if ((Test-Path $toolBin) -and -not (Get-ChildItem $toolBin -Force)) {
 }
 
 # Remove managed PowerShell completion blocks.
-$profileDirs = @(
-    (Join-Path $env:USERPROFILE "Documents\PowerShell\Microsoft.PowerShell_profile.ps1"),
-    (Join-Path $env:USERPROFILE "Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
-)
+$docsDirs = @([Environment]::GetFolderPath('MyDocuments'), (Join-Path $env:USERPROFILE "Documents")) | Where-Object { $_ } | Select-Object -Unique
+$profileDirs = @()
+foreach ($d in $docsDirs) {
+    $profileDirs += (Join-Path $d "PowerShell\Microsoft.PowerShell_profile.ps1")
+    $profileDirs += (Join-Path $d "WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+}
 foreach ($prof in $profileDirs) {
     if (Test-Path $prof) {
         $txt = Get-Content $prof -Raw
@@ -105,13 +113,19 @@ if ((Test-Path (Join-Path $base "memory")) -or (Test-Path (Join-Path $base "conf
 
 foreach ($name in [Environment]::GetEnvironmentVariables("User").Keys) {
     if ($name -like "APPFORGE_*") {
-        if (-not $deletingData -and ($name -eq "APPFORGE_HOME" -or $name -eq "APPFORGE_MEMORY_DIR")) { continue }
+        if ($name -eq "APPFORGE_MEMORY_DIR") { continue }
+        if (-not $deletingData -and $name -eq "APPFORGE_HOME") { continue }
         [Environment]::SetEnvironmentVariable($name, $null, "User")
         Write-Host "Removed environment variable $name"
     }
 }
 
 if ((Test-Path $base) -and -not (Get-ChildItem $base -Force)) { Remove-Item $base }
+if ($SkipPid -gt 0 -and (Test-Path $nodeDir)) {
+    $qNode = $nodeDir.Replace('"', '""')
+    $qBase = $base.Replace('"', '""')
+    Start-Process -FilePath "cmd.exe" -WindowStyle Hidden -ArgumentList "/c ping -n 2 127.0.0.1 >nul & rmdir /s /q `"$qNode`" & rmdir `"$qBase`"" | Out-Null
+}
 
 $camoufox = Join-Path $env:LOCALAPPDATA "camoufox"
 if (-not $KeepBrowser -and (Test-Path $camoufox) -and (Confirm-DefaultNo "Delete the Camoufox browser download ($camoufox, ~300 MB; other camofox tools use it too)?")) {

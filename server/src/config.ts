@@ -161,7 +161,7 @@ function applyEnv(cfg: Config): Config {
       const env = process.env[name];
       if (env !== undefined) {
         try {
-          value[key] = coerce(env, leaf);
+          value[key] = validateValue(`${section}.${key}`, coerce(env, leaf), leaf);
         } catch (e) {
           process.stderr.write(`[config] ignoring invalid ${name}: ${e instanceof Error ? e.message : String(e)}\n`);
         }
@@ -205,11 +205,49 @@ export function getSetting(dotted: string): unknown {
   return parent[key];
 }
 
+const NUMBER_BOUNDS: Record<string, { min: number; exclusive?: boolean }> = {
+  'memory.maxEntries': { min: 1 },
+  'memory.maxMB': { min: 0, exclusive: true },
+  'memory.recallBudgetTokens': { min: 100 },
+  'skills.syncHours': { min: 0 },
+  'browser.idleMinutes': { min: 0 },
+  'browser.maxSnapshotChars': { min: 100 },
+  'repos.waitSeconds': { min: 0 },
+  'repos.finalists': { min: 1 },
+  'repos.modelIdleMinutes': { min: 0 },
+};
+
+function validateValue(dotted: string, value: unknown, like: unknown): unknown {
+  if (Array.isArray(like)) {
+    if (!Array.isArray(value)) throw new Error(`${dotted} must be a JSON array.`);
+    return value;
+  }
+  if (typeof like === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${dotted} must be a finite number.`);
+    const b = NUMBER_BOUNDS[dotted];
+    if (b && (b.exclusive ? value <= b.min : value < b.min)) {
+      throw new Error(`${dotted} must be ${b.exclusive ? '>' : '>='} ${b.min}.`);
+    }
+    return value;
+  }
+  if (typeof like === 'boolean' && typeof value !== 'boolean') {
+    throw new Error(`${dotted} must be true or false.`);
+  }
+  if (typeof like === 'string' && typeof value !== 'string') {
+    throw new Error(`${dotted} must be a string.`);
+  }
+  if (dotted === 'repos.modelProfile' && !['small', 'balanced', 'best'].includes(String(value))) {
+    throw new Error(`repos.modelProfile must be "small", "balanced" or "best".`);
+  }
+  return value;
+}
+
 /** Saves one setting to config.json (only what differs from the defaults is kept there). */
 export function setSetting(dotted: string, raw: unknown): unknown {
   const { parent, key } = walk(structuredClone(DEFAULTS), dotted);
   const like = parent[key];
-  const value = typeof raw === 'string' && !Array.isArray(like) && !isObject(like) ? coerce(raw, like) : raw;
+  const coerced = typeof raw === 'string' && !Array.isArray(like) && !isObject(like) ? coerce(raw, like) : raw;
+  const value = validateValue(dotted, coerced, like);
   const file = readFileConfig() as Record<string, unknown>;
   const parts = dotted.split('.');
   let cur: Record<string, unknown> = file;

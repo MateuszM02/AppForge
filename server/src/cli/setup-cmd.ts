@@ -93,9 +93,17 @@ async function offerCleanup(profile: import('../models.js').ProfileName): Promis
   }
 }
 
-export async function runSetup(what: string, profileArg?: string): Promise<number> {
+export async function runSetup(what: string, profileArg?: string, extra: string[] = []): Promise<number> {
   if (what !== 'browser' && what !== 'models' && what !== 'all') {
     console.error(`Unknown setup target "${what}": use browser, models or all.`);
+    return 2;
+  }
+  if (what === 'browser' && profileArg) {
+    console.error(`Unexpected extra argument "${profileArg}". Run \`appforge help setup\`.`);
+    return 2;
+  }
+  if (extra.length > 0) {
+    console.error(`Unexpected extra argument "${extra[0]}". Run \`appforge help setup\`.`);
     return 2;
   }
   let code = 0;
@@ -129,7 +137,14 @@ export async function runSetup(what: string, profileArg?: string): Promise<numbe
 
 export async function runRegister(cmd: 'register' | 'unregister', rest: string[]): Promise<number> {
   const { registerClients, manualSnippet } = await import('../clients.js');
+  const allowed = new Set(['all', 'vscode', 'claude']);
   const clients = rest.filter(Boolean);
+  for (const c of clients) {
+    if (!allowed.has(c)) {
+      console.error(`Unknown client "${c}": use vscode, claude or all.`);
+      return 2;
+    }
+  }
   const results = registerClients({ clients: clients.length ? clients : ['all'], remove: cmd === 'unregister' });
   for (const r of results) console.log(`${r.client}: ${r.status}${r.detail ? ` (${r.detail})` : ''}`);
   if (cmd === 'register') console.log(`\nOther MCP clients (Cursor, Windsurf, Gemini CLI, ...): add this to their MCP settings:\n${manualSnippet()}`);

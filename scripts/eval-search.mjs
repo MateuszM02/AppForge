@@ -175,7 +175,8 @@ const file = path.join(realData, 'cache', 'eval', `${opts.tag}.json`);
 fs.writeFileSync(file, JSON.stringify({ tag: opts.tag, at: new Date().toISOString(), summary, rows }, null, 2) + '\n');
 say(`\n${((Date.now() - t0) / 1000).toFixed(0)} s, cache ${hits.hit} hits / ${hits.miss} computed; report: ${file}`);
 try {
-  fs.rmdirSync(link); // removes the junction, never its target
+  if (process.platform === 'win32') fs.rmdirSync(link); // removes the junction, never its target
+  else fs.unlinkSync(link);
   fs.rmSync(home, { recursive: true, force: true });
 } catch {
   /* the SQLite file may still be open; the OS cleans its temp folder */

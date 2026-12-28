@@ -3,6 +3,8 @@
 import { dataDir } from '../paths.js';
 import { VERSION } from '../version.js';
 
+export class UsageError extends Error {}
+
 export const COMMAND_NAMES = [
   'serve',
   'version',
@@ -55,6 +57,12 @@ Settings, memory and caches live in ${dataDir()}`;
 }
 
 export const TOPIC_HELP: Record<string, string> = {
+  serve: 'appforge serve\nRuns the AppForge MCP server on stdio (launched by VS Code, Claude Code, Cursor, etc.).',
+  setup: 'appforge setup [browser|models|all] [small|balanced|best]\nDownloads the Camoufox browser (~300 MB) and/or repo-search models (0.2 / 1.2 / 2.6 GB).',
+  register: 'appforge register [vscode|claude|all]\nRegisters the AppForge MCP server in supported clients and prints the snippet for others.',
+  unregister: 'appforge unregister [vscode|claude|all]\nRemoves the AppForge MCP server from supported clients.',
+  'update-check': 'appforge update-check\nChecks GitHub for a newer AppForge release without changing local files.',
+  help: 'appforge help [command]\nShows top-level help or help for a specific command.',
   version: 'appforge version [--json]\nPrints built version, repo version, git commit/branch, and manifest drift warnings.',
   status: 'appforge status [--json]\nShows installed components, GitHub quota, model profile, memory limits, and skill sources.',
   doctor: 'appforge doctor [--fix] [--json] [--home DIR]\nChecks pipeline build, GitHub login, models, Camoufox, memory, client registrations, and completions.\n--fix cleans stale .appforge-tmp dirs, rebuilds memory/INDEX.md, and refreshes install-manifest.json.',

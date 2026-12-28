@@ -1,54 +1,89 @@
 // Domain CLI commands: memory, skills, repos.
 
 import { loadConfig, setSetting, type SkillSourceConfig } from '../config.js';
+import { UsageError } from './help.js';
 import { paths } from '../paths.js';
 import { resolveProject } from '../project.js';
-import type { MemoryKind, Scope } from '../../../memory/src/memory.js';
-import type { Client } from '../../../skill-browser/src/installer.js';
+import { MEMORY_KINDS, type MemoryKind, type Scope } from '../../../memory/src/memory.js';
+import { CLIENTS, type Client } from '../../../skill-browser/src/installer.js';
 import type { ItemKind } from '../../../skill-sources/src/catalog.js';
 
-function flagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && idx + 1 < args.length) return args[idx + 1];
-  const pref = args.find((a) => a.startsWith(flag + '='));
-  return pref ? pref.slice(flag.length + 1) : undefined;
+const SKILL_ITEM_KINDS = ['skill', 'plugin', 'command', 'agent', 'mcp'] as const;
+
+interface ParsedFlags {
+  values: Map<string, string>;
+  bools: Set<string>;
+  pos: string[];
 }
 
-function intFlag(args: string[], flag: string, fallback?: number, min = 1): number | undefined {
-  const raw = flagValue(args, flag);
-  if (raw === undefined) return fallback;
+function parseFlags(args: string[], valueFlags: string[], boolFlags: string[]): ParsedFlags | string {
+  const vSet = new Set(valueFlags);
+  const bSet = new Set(boolFlags);
+  const values = new Map<string, string>();
+  const bools = new Set<string>();
+  const pos: string[] = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--') {
+      pos.push(...args.slice(i + 1));
+      break;
+    }
+    if (vSet.has(a)) {
+      if (i + 1 >= args.length || (args[i + 1]!.startsWith('--') && args[i + 1] !== '--')) {
+        return `Missing value for ${a}`;
+      }
+      values.set(a, args[++i]!);
+      continue;
+    }
+    const eq = a.indexOf('=');
+    if (eq > 0 && vSet.has(a.slice(0, eq))) {
+      values.set(a.slice(0, eq), a.slice(eq + 1));
+      continue;
+    }
+    if (bSet.has(a)) {
+      bools.add(a);
+      continue;
+    }
+    if (a.startsWith('-')) return `Unknown option "${a}"`;
+    pos.push(a);
+  }
+  return { values, bools, pos };
+}
+
+function intOpt(parsed: ParsedFlags, flag: string, fallback?: number, min = 1): number | undefined {
+  if (!parsed.values.has(flag)) return fallback;
+  const raw = parsed.values.get(flag)!;
+  if (raw.trim() === '') throw new UsageError(`Invalid value "${raw}" for ${flag}: expected an integer >= ${min}.`);
   const n = Number(raw);
   if (!Number.isInteger(n) || n < min) {
-    throw new Error(`Invalid value "${raw}" for ${flag}: expected an integer >= ${min}.`);
+    throw new UsageError(`Invalid value "${raw}" for ${flag}: expected an integer >= ${min}.`);
   }
   return n;
 }
 
-function positionals(args: string[], valueFlags: string[]): string[] {
-  const out: string[] = [];
-  const vf = new Set(valueFlags);
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === '--') {
-      out.push(...args.slice(i + 1));
-      break;
-    }
-    if (vf.has(a)) {
-      i++;
-      continue;
-    }
-    if (a.startsWith('--')) continue;
-    out.push(a);
+function enumOpt<T extends string>(raw: string | undefined, allowed: readonly T[], label: string, fallback: T): T {
+  const v = raw ?? fallback;
+  if (!(allowed as readonly string[]).includes(v)) {
+    throw new UsageError(`Invalid ${label} "${v}": use ${allowed.join(', ')}.`);
   }
-  return out;
+  return v as T;
 }
 
 export async function runMemory(sub: string | undefined, rest: string[]): Promise<number> {
-  const wantJson = rest.includes('--json');
+  const parsed = parseFlags(
+    rest,
+    ['--scope', '--project', '--limit', '--budget', '--kind', '--title', '--body', '--tags'],
+    ['--json', '--pinned', '--empty'],
+  );
+  if (typeof parsed === 'string') {
+    console.error(`${parsed}. Run \`appforge help memory\`.`);
+    return 2;
+  }
+  const wantJson = parsed.bools.has('--json');
+  const { pos, values, bools } = parsed;
   const { memoryService } = await import('../../../memory/src/tools.js');
   const mem = await memoryService({ config: loadConfig });
-  const vFlags = ['--scope', '--project', '--limit', '--budget', '--kind', '--title', '--body', '--tags'];
-  const pos = positionals(rest, vFlags);
 
   switch (sub) {
     case 'list': {
@@ -63,11 +98,10 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
         console.error('Usage: appforge memory recall <query> [--scope all|global|project] [--project DIR|NAME] [--limit N] [--budget N] [--json]');
         return 2;
       }
-      const scope = (flagValue(rest, '--scope') ?? 'all') as Scope | 'all';
-      const projectArg = flagValue(rest, '--project');
-      const project = scope === 'global' ? undefined : resolveProject(projectArg, []);
-      const limit = intFlag(rest, '--limit', 10, 1)!;
-      const budgetTokens = intFlag(rest, '--budget', loadConfig().memory.recallBudgetTokens, 1)!;
+      const scope = enumOpt(values.get('--scope'), ['all', 'global', 'project'] as const, '--scope', 'all') as Scope | 'all';
+      const project = scope === 'global' ? undefined : resolveProject(values.get('--project'), []);
+      const limit = intOpt(parsed, '--limit', 10, 1)!;
+      const budgetTokens = intOpt(parsed, '--budget', loadConfig().memory.recallBudgetTokens, 1)!;
       const hits = await mem.recall({ query, scope, project, limit, budgetTokens });
       if (wantJson) console.log(JSON.stringify(hits, null, 2));
       else if (!hits.length) console.log('No matching memories.');
@@ -85,15 +119,14 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
       return 0;
     }
     case 'write': {
-      const title = flagValue(rest, '--title') ?? '';
-      const body = flagValue(rest, '--body') ?? '';
-      const kind = (flagValue(rest, '--kind') ?? 'fact') as MemoryKind;
-      const scope = (flagValue(rest, '--scope') ?? 'global') as Scope;
-      const projectArg = flagValue(rest, '--project');
-      const project = scope === 'project' ? resolveProject(projectArg, []) : undefined;
-      const tagsRaw = flagValue(rest, '--tags');
+      const title = values.get('--title') ?? '';
+      const body = values.get('--body') ?? '';
+      const kind = enumOpt(values.get('--kind'), MEMORY_KINDS, '--kind', 'fact') as MemoryKind;
+      const scope = enumOpt(values.get('--scope'), ['global', 'project'] as const, '--scope', 'global') as Scope;
+      const project = scope === 'project' ? resolveProject(values.get('--project'), []) : undefined;
+      const tagsRaw = values.get('--tags');
       const tags = tagsRaw ? tagsRaw.split(',').map((t) => t.trim()).filter(Boolean) : undefined;
-      const pinned = rest.includes('--pinned');
+      const pinned = bools.has('--pinned');
       const res = await mem.write({ kind, title, body, scope, project, tags, pinned });
       if (wantJson) console.log(JSON.stringify(res, null, 2));
       else console.log(res.duplicateOf ? `Merged with existing memory ${res.duplicateOf}` : `Saved memory ${res.id}`);
@@ -119,8 +152,8 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
       return 0;
     }
     case 'reset': {
-      const n = await mem.reset({ empty: rest.includes('--empty') });
-      console.log(`Removed ${n} memories.${rest.includes('--empty') ? '' : ' The starter guidelines were added again.'}`);
+      const n = await mem.reset({ empty: bools.has('--empty') });
+      console.log(`Removed ${n} memories.${bools.has('--empty') ? '' : ' The starter guidelines were added again.'}`);
       return 0;
     }
     case 'path':
@@ -137,17 +170,25 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
 }
 
 export async function runSkills(sub: string | undefined, rest: string[]): Promise<number> {
-  const wantJson = rest.includes('--json');
-  const { skillBrowser } = await import('../../../skill-browser/src/tools.js');
+  const parsed = parseFlags(
+    rest,
+    ['--kind', '--source', '--limit', '--client', '--scope', '--project'],
+    ['--json', '--force', '--overwrite', '--accept-risks'],
+  );
+  if (typeof parsed === 'string') {
+    console.error(`${parsed}. Run \`appforge help skills\`.`);
+    return 2;
+  }
+  const wantJson = parsed.bools.has('--json');
+  const { pos, values, bools } = parsed;
+  const { closeSkillBrowser, skillBrowser } = await import('../../../skill-browser/src/tools.js');
   const { parseRepo } = await import('../github.js');
   const sb = skillBrowser();
-  const vFlags = ['--kind', '--source', '--limit', '--client', '--scope', '--project'];
-  const pos = positionals(rest, vFlags);
 
   try {
     switch (sub) {
       case 'sync': {
-        const res = await sb.sync({ force: rest.includes('--force'), source: flagValue(rest, '--source') });
+        const res = await sb.sync({ force: bools.has('--force'), source: values.get('--source') });
         console.log(JSON.stringify(res, null, 2));
         return 0;
       }
@@ -157,10 +198,12 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
         return 0;
       case 'search': {
         const query = pos.join(' ');
+        const kindRaw = values.get('--kind');
+        const kind = kindRaw ? (enumOpt(kindRaw, SKILL_ITEM_KINDS, '--kind', 'skill') as ItemKind) : undefined;
         const hits = await sb.search(query, {
-          kind: flagValue(rest, '--kind') as ItemKind | undefined,
-          source: flagValue(rest, '--source'),
-          limit: intFlag(rest, '--limit', undefined, 1),
+          kind,
+          source: values.get('--source'),
+          limit: intOpt(parsed, '--limit', undefined, 1),
         });
         if (wantJson) console.log(JSON.stringify(hits, null, 2));
         else if (!hits.length) console.log(`No skills match "${query}".`);
@@ -181,18 +224,20 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
           console.error('Usage: appforge skills install <id> [--client vscode|claude|cursor|codex|gemini|generic] [--scope user|project] [--project DIR] [--overwrite] [--accept-risks] [--json]');
           return 2;
         }
-        const client = (flagValue(rest, '--client') ?? 'vscode') as Client;
-        const scope = (flagValue(rest, '--scope') ?? 'user') as 'user' | 'project';
-        const projectDir = flagValue(rest, '--project') ?? (scope === 'project' ? process.cwd() : null);
+        const client = enumOpt(values.get('--client'), CLIENTS, '--client', 'vscode') as Client;
+        const explicitProject = values.get('--project');
+        const scopeDefault: 'user' | 'project' = explicitProject ? 'project' : 'user';
+        const scope = enumOpt(values.get('--scope'), ['user', 'project'] as const, '--scope', scopeDefault);
+        const projectDir = explicitProject ?? (scope === 'project' ? process.cwd() : null);
         const res = await sb.install(pos[0], {
           client,
           scope,
           projectDir,
-          overwrite: rest.includes('--overwrite'),
-          acceptRisks: rest.includes('--accept-risks'),
+          overwrite: bools.has('--overwrite'),
+          acceptRisks: bools.has('--accept-risks'),
         });
         console.log(JSON.stringify(res, null, 2));
-        return res.installed === false && !res.needsConfirmation ? 1 : 0;
+        return res.installed === false && !res.needsConfirmation && Boolean(res.reason) ? 1 : 0;
       }
       case 'lint': {
         if (!pos[0]) {
@@ -216,12 +261,17 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
           return 2;
         }
         if (action === 'add') {
+          if (key === 'community') {
+            setSetting('skills.communityCatalog', true);
+            console.log(JSON.stringify({ key, enabled: true }, null, 2));
+            return 0;
+          }
           if (!pos[2]) {
             console.error('Usage: appforge skills sources add <key> <owner/repo> [skills|marketplace]');
             return 2;
           }
           const { owner, repo } = parseRepo(pos[2]);
-          const kind = (pos[3] === 'marketplace' ? 'marketplace' : 'skills') as SkillSourceConfig['kind'];
+          const kind = enumOpt(pos[3], ['skills', 'marketplace'] as const, 'source kind', 'skills') as SkillSourceConfig['kind'];
           const next = [...sources.filter((s) => s.key !== key), { key, owner, repo, kind, enabled: true }];
           setSetting('skills.sources', next);
           console.log(JSON.stringify({ added: key, owner, repo, kind }, null, 2));
@@ -239,7 +289,8 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
           return 0;
         }
         if (action === 'remove') {
-          setSetting('skills.sources', sources.filter((s) => s.key !== key));
+          if (key === 'community') setSetting('skills.communityCatalog', false);
+          else setSetting('skills.sources', sources.filter((s) => s.key !== key));
           sb.removeSourceData(key);
           console.log(JSON.stringify({ removed: key }, null, 2));
           return 0;
@@ -252,14 +303,22 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
         return 2;
     }
   } finally {
-    sb.close();
+    closeSkillBrowser();
   }
 }
 
 export async function runRepos(sub: string | undefined, rest: string[]): Promise<number> {
-  const wantJson = rest.includes('--json');
-  const vFlags = ['--language', '--license', '--min-stars', '--pushed-within', '--wait', '--path', '--depth', '--ref'];
-  const pos = positionals(rest, vFlags);
+  const parsed = parseFlags(
+    rest,
+    ['--language', '--license', '--min-stars', '--pushed-within', '--wait', '--path', '--depth', '--ref'],
+    ['--json'],
+  );
+  if (typeof parsed === 'string') {
+    console.error(`${parsed}. Run \`appforge help repos\`.`);
+    return 2;
+  }
+  const wantJson = parsed.bools.has('--json');
+  const { pos, values } = parsed;
   const { ghHeadSha, ghRaw, ghTree, parseRepo } = await import('../github.js');
 
   switch (sub) {
@@ -269,15 +328,17 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
         console.error('Usage: appforge repos search <need> [--language L] [--license MIT,Apache-2.0] [--min-stars N] [--pushed-within N] [--wait N] [--json]');
         return 2;
       }
+      const minStars = intOpt(parsed, '--min-stars', undefined, 0) ?? null;
+      const pushedWithinDays = intOpt(parsed, '--pushed-within', undefined, 1) ?? null;
+      const waitSec = intOpt(parsed, '--wait', loadConfig().repos.waitSeconds, 0)!;
+      const licenseArg = values.get('--license');
       const { getSearch, startSearch } = await import('../../../RepoRadar/src/radar.js');
-      const licenseArg = flagValue(rest, '--license');
       const id = await startSearch(need, {
-        language: flagValue(rest, '--language') ?? null,
-        minStars: intFlag(rest, '--min-stars', undefined, 0) ?? null,
-        pushedWithinDays: intFlag(rest, '--pushed-within', undefined, 1) ?? null,
+        language: values.get('--language') ?? null,
+        minStars,
+        pushedWithinDays,
         license: licenseArg ? licenseArg.split(',').map((l) => l.trim()).filter(Boolean) : undefined,
       });
-      const waitSec = intFlag(rest, '--wait', loadConfig().repos.waitSeconds, 0)!;
       const deadline = Date.now() + waitSec * 1000;
       let s = await getSearch(id);
       while (s && s.status !== 'completed' && s.status !== 'failed' && Date.now() < deadline) {
@@ -313,8 +374,12 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
       const r = await radar();
       const out = await Promise.all(
         pos.map(async (ref) => {
-          const { owner, repo } = parseRepo(ref);
-          return { repo: `${owner}/${repo}`, details: await r.repoDetails(`${owner}/${repo}`) };
+          try {
+            const { owner, repo } = parseRepo(ref);
+            return { repo: `${owner}/${repo}`, details: await r.repoDetails(`${owner}/${repo}`) };
+          } catch (e) {
+            return { repo: ref, error: e instanceof Error ? e.message : String(e) };
+          }
         }),
       );
       console.log(JSON.stringify(out, null, 2));
@@ -326,9 +391,9 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
         return 2;
       }
       const { owner, repo } = parseRepo(pos[0]);
-      const subPath = (flagValue(rest, '--path') ?? '').replace(/^\/+|\/+$/g, '');
-      const maxDepth = intFlag(rest, '--depth', 3, 1)!;
-      const sha = await ghHeadSha(owner, repo, flagValue(rest, '--ref') ?? 'HEAD');
+      const subPath = (values.get('--path') ?? '').replace(/^\/+|\/+$/g, '');
+      const maxDepth = intOpt(parsed, '--depth', 3, 1)!;
+      const sha = await ghHeadSha(owner, repo, values.get('--ref') ?? 'HEAD');
       const entries = (await ghTree(owner, repo, sha)).filter((e) => {
         if (subPath && !e.path.startsWith(subPath + '/') && e.path !== subPath) return false;
         const rel = subPath ? e.path.slice(subPath.length).replace(/^\//, '') : e.path;
@@ -344,13 +409,14 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
         return 2;
       }
       const { owner, repo } = parseRepo(pos[0]);
-      const ref = flagValue(rest, '--ref') ?? 'HEAD';
-      const content = await ghRaw(owner, repo, ref, pos[1]);
+      const ref = values.get('--ref') ?? 'HEAD';
+      const filePath = pos[1].replace(/^\/+/, '');
+      const content = await ghRaw(owner, repo, ref, filePath);
       if (content === null) {
-        console.error(`File not found: ${owner}/${repo}@${ref}:${pos[1]}`);
+        console.error(`File not found: ${owner}/${repo}@${ref}:${filePath}`);
         return 1;
       }
-      if (wantJson) console.log(JSON.stringify({ repo: `${owner}/${repo}`, ref, path: pos[1], content }, null, 2));
+      if (wantJson) console.log(JSON.stringify({ repo: `${owner}/${repo}`, ref, path: filePath, content }, null, 2));
       else process.stdout.write(content);
       return 0;
     }

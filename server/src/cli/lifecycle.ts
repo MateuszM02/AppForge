@@ -25,9 +25,31 @@ function resolveNpmInvocation(args: string[]): { cmd: string; args: string[] } {
 
 function runNpm(args: string[], extraEnv: NodeJS.ProcessEnv = {}): number {
   const inv = resolveNpmInvocation(args);
-  const res = spawnSync(inv.cmd, inv.args, { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
+  const execDir = path.dirname(process.execPath);
+  const nextPath = process.env.PATH ? `${execDir}${path.delimiter}${process.env.PATH}` : execDir;
+  const res = spawnSync(inv.cmd, inv.args, { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, PATH: nextPath, ...extraEnv } });
   if (res.error) console.error(`Failed to run npm: ${res.error.message}`);
   return res.status ?? 1;
+}
+
+function assertAllowedFlags(args: string[], allowedBool: string[], allowedValue: string[] = []): string | null {
+  const bSet = new Set(allowedBool);
+  const vSet = new Set(allowedValue);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (vSet.has(a)) {
+      if (i + 1 >= args.length || !args[i + 1] || args[i + 1]!.startsWith('--')) return `Missing value for ${a}`;
+      i++;
+      continue;
+    }
+    const eq = a.indexOf('=');
+    if (eq > 0 && vSet.has(a.slice(0, eq))) {
+      if (!a.slice(eq + 1)) return `Missing value for ${a.slice(0, eq)}`;
+      continue;
+    }
+    if (!bSet.has(a)) return `Unknown option "${a}"`;
+  }
+  return null;
 }
 
 function takeFlagValue(args: string[], flag: string): string | undefined {
@@ -38,6 +60,11 @@ function takeFlagValue(args: string[], flag: string): string | undefined {
 }
 
 export async function runVersion(args: string[]): Promise<number> {
+  const err = assertAllowedFlags(args, ['--json']);
+  if (err) {
+    console.error(`${err}. Usage: appforge version [--json]`);
+    return 2;
+  }
   const wantJson = args.includes('--json');
   const drift = checkManifestDrift(dataDir(), repoRoot);
   if (wantJson) {
@@ -65,6 +92,11 @@ export async function runVersion(args: string[]): Promise<number> {
 }
 
 export async function runStatus(args: string[]): Promise<number> {
+  const err = assertAllowedFlags(args, ['--json']);
+  if (err) {
+    console.error(`${err}. Usage: appforge status [--json]`);
+    return 2;
+  }
   const wantJson = args.includes('--json');
   const { status } = await import('../forge.js');
   const s = await status();
@@ -121,11 +153,21 @@ function findStaleTmpDirs(root: string): string[] {
 }
 
 export async function runDoctor(args: string[]): Promise<number> {
+  const err = assertAllowedFlags(args, ['--json', '--fix'], ['--home']);
+  if (err) {
+    console.error(`${err}. Usage: appforge doctor [--fix] [--json] [--home DIR]`);
+    return 2;
+  }
   const wantJson = args.includes('--json');
   const doFix = args.includes('--fix');
   const homeOverride = takeFlagValue(args, '--home');
   const prevHome = process.env.APPFORGE_HOME;
-  if (homeOverride) process.env.APPFORGE_HOME = path.resolve(homeOverride);
+  const prevMemDir = process.env.APPFORGE_MEMORY_DIR;
+  if (homeOverride) {
+    const resolved = path.resolve(homeOverride);
+    process.env.APPFORGE_HOME = resolved;
+    process.env.APPFORGE_MEMORY_DIR = path.join(resolved, 'memory');
+  }
 
   try {
     const fixed: string[] = [];
@@ -189,11 +231,18 @@ export async function runDoctor(args: string[]): Promise<number> {
     if (homeOverride) {
       if (prevHome === undefined) delete process.env.APPFORGE_HOME;
       else process.env.APPFORGE_HOME = prevHome;
+      if (prevMemDir === undefined) delete process.env.APPFORGE_MEMORY_DIR;
+      else process.env.APPFORGE_MEMORY_DIR = prevMemDir;
     }
   }
 }
 
 export async function runUpdate(args: string[]): Promise<number> {
+  const err = assertAllowedFlags(args, ['--dry-run', '--force', '--quiet-notes']);
+  if (err) {
+    console.error(`${err}. Usage: appforge update [--dry-run] [--force] [--quiet-notes]`);
+    return 2;
+  }
   const dryRun = args.includes('--dry-run');
   const force = args.includes('--force');
   const quietNotes = args.includes('--quiet-notes');
@@ -256,6 +305,11 @@ export async function runUpdate(args: string[]): Promise<number> {
   const headChanged = Boolean(beforeHead && afterHead && beforeHead !== afterHead);
   if (headChanged || compareVersions(afterVer, VERSION) !== 0 || !fs.existsSync(path.join(repoRoot, 'dist', 'reporadar', 'headless.mjs'))) {
     console.log(`Rebuilding AppForge (${VERSION} -> ${afterVer})...`);
+    if (process.platform === 'win32') {
+      const nodeDir = path.dirname(process.execPath).replace(/'/g, "''");
+      const psCmd = `$p = '${nodeDir}\\'; Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+      spawnSync('powershell', ['-NoProfile', '-Command', psCmd], { stdio: 'ignore', windowsHide: true });
+    }
     const ciCode = runNpm(['ci', '--no-audit', '--no-fund'], { CAMOFOX_SKIP_DOWNLOAD: '1' });
     if (ciCode !== 0) return ciCode;
     const bldCode = runNpm(['run', 'build', '--silent']);
@@ -272,6 +326,11 @@ export async function runUpdate(args: string[]): Promise<number> {
 }
 
 export async function runUninstall(args: string[]): Promise<number> {
+  const err = assertAllowedFlags(args, ['-y', '--yes', '--keep-data', '--purge-data', '--keep-browser'], ['--home']);
+  if (err) {
+    console.error(`${err}. Usage: appforge uninstall [-y|--yes] [--keep-data] [--purge-data] [--keep-browser] [--home DIR]`);
+    return 2;
+  }
   const isWin = process.platform === 'win32';
   const script = path.join(repoRoot, isWin ? 'uninstall.ps1' : 'uninstall.sh');
   if (!fs.existsSync(script)) {
@@ -293,7 +352,11 @@ export async function runUninstall(args: string[]): Promise<number> {
   return res.status ?? 1;
 }
 
-export function runCompletion(shell: string | undefined): number {
+export function runCompletion(shell: string | undefined, extra: string[] = []): number {
+  if (extra.length > 0) {
+    console.error(`Unknown option "${extra[0]}". Usage: appforge completion <zsh|bash|pwsh>`);
+    return 2;
+  }
   const map: Record<string, string> = {
     zsh: '_appforge',
     bash: 'appforge.bash',

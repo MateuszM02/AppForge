@@ -91,23 +91,28 @@ CLI=""
 for d in "$here" "$BASE/app"; do
   if [ -n "$d" ] && [ -f "$d/dist/server/src/cli.js" ]; then CLI="$d/dist/server/src/cli.js"; break; fi
 done
-if [ -n "$CLI" ] && [ -x "$NODE" ]; then
+if [ -n "$CUSTOM_HOME" ]; then
+  echo "Skipped client unregister because --home / APPFORGE_HOME was specified."
+elif [ -n "$CLI" ] && [ -x "$NODE" ]; then
   "$NODE" "$CLI" unregister all
 else
   echo "AppForge's CLI is not there; remove 'appforge' from VS Code's mcp.json and run 'claude mcp remove appforge' if needed."
 fi
 
-if [ -n "$SKIP_PID" ]; then
-  for pid in $(pgrep -f "$BASE/node/bin/node" 2>/dev/null || true); do
-    [ "$pid" = "$SKIP_PID" ] || kill -TERM "$pid" 2>/dev/null || true
-  done
-else
-  pkill -f "$BASE/node/bin/node" 2>/dev/null || true
-fi
+target_node="$BASE/node/bin/node"
+ps -eo pid=,args= 2>/dev/null | while read -r pid args; do
+  case "$args" in
+    *"$target_node"*)
+      [ -n "$SKIP_PID" ] && [ "$pid" = "$SKIP_PID" ] && continue
+      kill -TERM "$pid" 2>/dev/null || true
+      ;;
+  esac
+done
 remove "$TOOL_BIN/appforge"
 for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.zprofile"; do
   strip_profile "$rc"
 done
+rm -f "$HOME"/.zcompdump* 2>/dev/null || true
 
 for sub in app node cache models browser logs completions install-manifest.json; do
   remove "$BASE/$sub"

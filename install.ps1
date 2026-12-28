@@ -36,7 +36,8 @@ $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is many times fas
 $repo = "MateuszM02/AppForge"
 $ref = if ($env:APPFORGE_REF) { $env:APPFORGE_REF } else { "main" }
 $safeRef = ($ref -replace '[^A-Za-z0-9._-]', '-')
-$base = if ($env:APPFORGE_HOME) { $env:APPFORGE_HOME } else { Join-Path $env:LOCALAPPDATA "AppForge" }
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
+$base = if ($env:APPFORGE_HOME) { $env:APPFORGE_HOME } else { Join-Path $localAppData "AppForge" }
 $nodeDir = Join-Path $base "node"
 $toolBin = Join-Path $env:USERPROFILE ".local\bin"
 
@@ -154,7 +155,7 @@ function Get-AppDir {
         $zip = Join-Path $parent ".appforge-$safeRef.zip"
         $tmp = Join-Path $parent ".appforge-$safeRef-unzip"
         try {
-            Invoke-WebRequest "https://codeload.github.com/$repo/zip/refs/heads/$ref" -OutFile $zip -UseBasicParsing
+            Invoke-WebRequest "https://codeload.github.com/$repo/zip/$ref" -OutFile $zip -UseBasicParsing
             Expand-ZipSafe $zip $tmp
             $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
             if (-not $inner) { throw "Downloaded archive was empty" }
@@ -172,22 +173,28 @@ function Get-AppDir {
 function Install-Node {
     $exe = Join-Path $nodeDir "node.exe"
     if (Test-Path $exe) {
-        $v = (& $exe --version) 2>$null
-        if ($v -match '^v24\.') { Write-Host "Node.js $v (private copy) is ready."; return $exe }
+        try {
+            $v = (& $exe --version) 2>$null
+            if ($v -match '^v24\.') { Write-Host "Node.js $v (private copy) is ready."; return $exe }
+        } catch {
+            # corrupt binary: re-download
+        }
     }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
     Write-Host "Downloading Node.js 24 LTS ($arch)..."
-    $index = Invoke-RestMethod "https://nodejs.org/dist/index.json"
-    $version = ($index | Where-Object { $_.version -like "v24.*" -and $_.lts } | Select-Object -First 1).version
-    if (-not $version) { throw "Could not find a Node.js 24 LTS release on nodejs.org" }
-    $name = "node-$version-win-$arch"
+    $sums = (Invoke-WebRequest "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt" -UseBasicParsing).Content
+    $matchLine = ($sums -split "\r?\n") | Where-Object { $_ -match "node-v24\.\d+\.\d+-win-$arch\.zip$" } | Select-Object -First 1
+    if (-not $matchLine) { throw "Could not find a Node.js 24 LTS release on nodejs.org" }
+    $parts = $matchLine.Trim() -split '\s+'
+    $expected = $parts[0]
+    $filename = $parts[1]
+    $name = $filename -replace '\.zip$', ''
+    $version = ($name -replace '^node-', '') -replace "-win-$arch$", ''
     if (-not (Test-Path $base)) { New-Item -ItemType Directory -Force $base | Out-Null }
     $zip = Join-Path $base ".node-$name.zip"
     $tmp = Join-Path $base ".node-new"
     try {
-        Invoke-WebRequest "https://nodejs.org/dist/$version/$name.zip" -OutFile $zip -UseBasicParsing
-        $sums = (Invoke-WebRequest "https://nodejs.org/dist/$version/SHASUMS256.txt" -UseBasicParsing).Content
-        $expected = (($sums -split "`n") | Where-Object { $_ -match " $name\.zip$" } | Select-Object -First 1) -split '\s+' | Select-Object -First 1
+        Invoke-WebRequest "https://nodejs.org/dist/latest-v24.x/$filename" -OutFile $zip -UseBasicParsing
         $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
         if (-not $expected -or $expected -ne $actual) { throw "Node.js download is corrupt (SHA-256 mismatch)" }
         Expand-ZipSafe $zip $tmp
@@ -213,7 +220,8 @@ function Build-AppForge([string]$dir, [string]$node) {
     $npm = Join-Path $nodeDir "node_modules\npm\bin\npm-cli.js"
     $env:CAMOFOX_SKIP_DOWNLOAD = "1"   # `appforge setup browser` downloads it below, with progress
     $env:PATH = "$nodeDir;$env:PATH"   # npm runs scripts with this node
-    if ($built -and $built.version -eq $pkg.version -and (Test-Path (Join-Path $dir "node_modules"))) {
+    $wantNode = [int]((& $node -p "process.versions.node.split('.')[0]") 2>$null)
+    if ($built -and $built.version -eq $pkg.version -and $built.nodeMajor -eq $wantNode -and (Test-Path (Join-Path $dir "node_modules"))) {
         Write-Host "AppForge $($pkg.version) is already built."
         return
     }
@@ -232,7 +240,7 @@ function Build-AppForge([string]$dir, [string]$node) {
 function Install-Shim([string]$dir, [string]$node) {
     New-Item -ItemType Directory -Force $toolBin | Out-Null
     $cli = Join-Path $dir "dist\server\src\cli.js"
-    $cmdBody = "@echo off`r`nchcp 65001 >nul`r`n`"$node`" `"$cli`" %*`r`n"
+    $cmdBody = "@echo off`r`n`"$node`" `"$cli`" %*`r`n"
     Write-Utf8NoBom (Join-Path $toolBin "appforge.cmd") $cmdBody
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -252,17 +260,19 @@ function Install-Shim([string]$dir, [string]$node) {
         $markerEnd = "# <<< appforge:completion <<<"
         $escapedComp = $dstComp.Replace("'", "''")
         $block = "`r`n$markerStart`r`nif (Test-Path '$escapedComp') { . '$escapedComp' }`r`n$markerEnd`r`n"
-        $profileDirs = @(
-            (Join-Path $env:USERPROFILE "Documents\PowerShell\Microsoft.PowerShell_profile.ps1"),
-            (Join-Path $env:USERPROFILE "Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
-        )
+        $docsDir = [Environment]::GetFolderPath('MyDocuments')
+        if (-not $docsDir) { $docsDir = Join-Path $env:USERPROFILE "Documents" }
+        $profileDirs = @((Join-Path $docsDir "WindowsPowerShell\Microsoft.PowerShell_profile.ps1"))
+        $pwshProfile = Join-Path $docsDir "PowerShell\Microsoft.PowerShell_profile.ps1"
+        if ((Test-Command pwsh) -or (Test-Path (Split-Path -Parent $pwshProfile)) -or (Test-Path $pwshProfile)) {
+            $profileDirs += $pwshProfile
+        }
         foreach ($prof in $profileDirs) {
-            if (Test-Path $prof) {
-                $txt = Get-Content $prof -Raw
-                if ($null -eq $txt) { $txt = "" }
-                if ($txt -notmatch [regex]::Escape($markerStart)) {
-                    Write-Utf8NoBom $prof ($txt.TrimEnd() + $block)
-                }
+            $txt = if (Test-Path $prof) { Get-Content $prof -Raw } else { "" }
+            if ($null -eq $txt) { $txt = "" }
+            if ($txt -notmatch [regex]::Escape($markerStart)) {
+                $prefix = if ($txt.TrimEnd()) { $txt.TrimEnd() } else { "" }
+                Write-Utf8NoBom $prof ($prefix + $block)
             }
         }
     }

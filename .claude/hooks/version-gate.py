@@ -24,26 +24,33 @@ try:
             return json.loads(text or "{}").get("version")
 
         # A command that stages files first (git add, commit -a) commits the working tree, else only the index.
-        stages = re.search(r"\bgit\b.*\badd\b|\bcommit\b.*\s-(a|-all)\b|\bcommit\b.*\s-\w*a\w*\b", cmd)
+        # Strip quoted strings before matching so `-m "add feature"` does not count as `git add`.
+        unquoted = re.sub(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', '', cmd)
+        stages = re.search(r"\bgit\b[^;&|]*\badd\b|\bcommit\b[^;&|]*\s-(a|-all)\b|\bcommit\b[^;&|]*\s-\w*a\w*\b", unquoted)
         files = ([l[3:].split(" -> ")[-1] for l in git("status", "--porcelain").splitlines()] if stages
                  else git("diff", "--cached", "--name-only").splitlines())
         if any(not NOT_APP.search(f) for f in files):
             root = git("rev-parse", "--show-toplevel").strip()
-            now = {f: version(open(f"{root}/{f}", encoding="utf-8").read())
-                   for f in ("package.json", "package-lock.json", "plugin/.claude-plugin/plugin.json")}
-            pushed = version(git("show", "@{u}:package.json"))
-            why = None
-            if pushed and now["package.json"] == pushed:
-                why = f"this commit changes the app but package.json is still {pushed}, as pushed. Bump it (AGENTS.md)."
-            elif len(set(now.values())) > 1:
-                why = "versions differ: " + ", ".join(f"{f} {v}" for f, v in now.items()) + ". Keep them equal."
-            else:
-                changelog = open(f"{root}/CHANGELOG.md", encoding="utf-8").read() if os.path.exists(f"{root}/CHANGELOG.md") else ""
-                if changelog and not re.search(rf"^##\s+{re.escape(str(now['package.json']))}\b", changelog, re.M):
-                    why = f"CHANGELOG.md is missing a '## {now['package.json']}' heading."
-            if why:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                         "permissionDecisionReason": f"version gate: {why}"}}))
+            if root:
+                def read_text(rel):
+                    with open(f"{root}/{rel}", encoding="utf-8") as fh:
+                        return fh.read()
+                now = {f: version(read_text(f))
+                       for f in ("package.json", "package-lock.json", "plugin/.claude-plugin/plugin.json")}
+                pushed = version(git("show", "@{u}:package.json"))
+                why = None
+                if pushed and now["package.json"] == pushed:
+                    why = f"this commit changes the app but package.json is still {pushed}, as pushed. Bump it (AGENTS.md)."
+                elif len(set(now.values())) > 1:
+                    why = "versions differ: " + ", ".join(f"{f} {v}" for f, v in now.items()) + ". Keep them equal."
+                else:
+                    cl_path = f"{root}/CHANGELOG.md"
+                    changelog = read_text("CHANGELOG.md") if os.path.exists(cl_path) else ""
+                    if changelog and not re.search(rf"^##\s+{re.escape(str(now['package.json']))}\b", changelog, re.M):
+                        why = f"CHANGELOG.md is missing a '## {now['package.json']}' heading."
+                if why:
+                    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                             "permissionDecisionReason": f"version gate: {why}"}}))
 except Exception as e:
     print(f"version gate error: {e!r}", file=sys.stderr)
     sys.exit(2)

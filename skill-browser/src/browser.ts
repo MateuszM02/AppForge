@@ -115,10 +115,17 @@ export class SkillBrowser {
       const escPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const inPlugin = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix));
       out.components = {
-        skills: inPlugin.filter((t) => /\/SKILL\.md$/.test(t.path)).map((t) => t.path.slice(prefix.length).replace(/\/SKILL\.md$/, '')),
+        skills: inPlugin.filter((t) => /(^|\/)SKILL\.md$/.test(t.path)).map((t) => t.path.slice(prefix.length).replace(/(^|\/)SKILL\.md$/, '')),
         commands: inPlugin.filter((t) => new RegExp(`^${escPrefix}commands/[^/]+\\.md$`).test(t.path)).map((t) => path.posix.basename(t.path, '.md')),
         agents: inPlugin.filter((t) => new RegExp(`^${escPrefix}agents/[^/]+\\.md$`).test(t.path)).map((t) => path.posix.basename(t.path, '.md')),
-        mcp: inPlugin.some((t) => t.path === `${prefix}.mcp.json`) ? JSON.parse((await ghRaw(loc.owner, loc.repo, sha, `${prefix}.mcp.json`)) ?? '{}') : null,
+        mcp: await (async () => {
+          if (!inPlugin.some((t) => t.path === `${prefix}.mcp.json`)) return null;
+          try {
+            return JSON.parse((await ghRaw(loc.owner, loc.repo, sha, `${prefix}.mcp.json`)) ?? '{}');
+          } catch {
+            return null;
+          }
+        })(),
         hooks: inPlugin.some((t) => t.path.startsWith(`${prefix}hooks/`)),
       };
       const readme = await ghRaw(loc.owner, loc.repo, sha, `${prefix}README.md`);

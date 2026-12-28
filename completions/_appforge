@@ -94,6 +94,9 @@ _appforge() {
       if (( CURRENT == 3 )); then
         subcmds=('sync:sync skill sources' 'list:list sources and counts' 'search:search catalog' 'get:inspect item' 'show:inspect item' 'install:install skill or plugin' 'lint:lint local SKILL.md' 'sources:manage sources')
         _describe -t subcmds 'skills subcommand' subcmds
+      elif (( CURRENT == 4 )) && [[ "${words[3]:-}" == "sources" ]]; then
+        subcmds=('list:list sources' 'add:add source' 'enable:enable source' 'disable:disable source' 'remove:remove source')
+        _describe -t subcmds 'sources action' subcmds
       else
         flags=('--force:force full sync' '--kind:item kind' '--source:source key' '--limit:max results' '--client:target client' '--scope:user or project' '--project:project dir' '--overwrite:overwrite existing' '--accept-risks:allow flagged skills' '--json:output JSON')
         _describe -t flags 'flag' flags
@@ -113,4 +116,9 @@ _appforge() {
       ;;
   esac
 }
-_appforge "$@"
+
+if [[ "${zsh_eval_context[-1]:-}" == loadautofunc ]]; then
+  _appforge "$@"
+elif (( $+functions[compdef] )); then
+  compdef _appforge appforge
+fi

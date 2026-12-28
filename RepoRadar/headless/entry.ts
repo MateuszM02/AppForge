@@ -81,3 +81,8 @@ export async function repoDetails(fullName: string, need?: string, rerankSpec?: 
   const analysis = deterministicScore(intent, evidence);
   return { evidence, analysis };
 }
+
+/** Close the SQLite cache handle cleanly on server shutdown. */
+export async function close(): Promise<void> {
+  await prisma.$disconnect();
+}

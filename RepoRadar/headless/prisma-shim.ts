@@ -80,10 +80,10 @@ function matches(doc: Doc, where: Where | undefined): boolean {
     if (cond !== null && typeof cond === 'object' && !(cond instanceof Date)) {
       const c = cond as Record<string, unknown>;
       if ('in' in c && !(c.in as unknown[]).map(norm).includes(val)) return false;
-      if ('gte' in c && !((val as number) >= (norm(c.gte) as number))) return false;
-      if ('lte' in c && !((val as number) <= (norm(c.lte) as number))) return false;
-      if ('gt' in c && !((val as number) > (norm(c.gt) as number))) return false;
-      if ('lt' in c && !((val as number) < (norm(c.lt) as number))) return false;
+      if ('gte' in c && (val == null || !((val as number) >= (norm(c.gte) as number)))) return false;
+      if ('lte' in c && (val == null || !((val as number) <= (norm(c.lte) as number)))) return false;
+      if ('gt' in c && (val == null || !((val as number) > (norm(c.gt) as number)))) return false;
+      if ('lt' in c && (val == null || !((val as number) < (norm(c.lt) as number)))) return false;
       if ('equals' in c && norm(c.equals) !== val) return false;
       if ('not' in c && norm(c.not) === val) return false;
     } else if (norm(cond) !== val) {
@@ -158,7 +158,7 @@ class Model {
     for (const [rel, on] of Object.entries(include)) {
       if (!on) continue;
       const fk = doc[`${rel}Id`];
-      out[rel] = fk ? (models[rel]?.all({ id: fk }).at(0) ?? null) : null;
+      out[rel] = fk && Object.hasOwn(models, rel) ? (models[rel]?.all({ id: fk }).at(0) ?? null) : null;
     }
     return out;
   }

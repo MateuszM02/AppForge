@@ -222,10 +222,11 @@ export async function ghApi<T = unknown>(pathOrUrl: string, opts: { maxAgeSec?: 
     throw new GitHubError(`GitHub ${res.status} for ${url}: ${text.slice(0, 200)}`, res.status);
   }
   const body = await res.text();
+  const parsedBody = JSON.parse(body) as T;
   cacheDb()
     .prepare('INSERT OR REPLACE INTO http (url, etag, body, fetched_at) VALUES (?, ?, ?, ?)')
     .run(url, res.headers.get('etag'), body, Date.now());
-  return JSON.parse(body) as T;
+  return parsedBody;
 }
 
 /** GET one file from raw.githubusercontent.com; null when it does not exist. */
@@ -304,22 +305,25 @@ function lsRemote(owner: string, repo: string, ref: string): string | null {
 
 /** Every file of a repo at a commit, in one request (cached forever per SHA). */
 export async function ghTree(owner: string, repo: string, sha: string): Promise<TreeEntry[]> {
-  const key = `tarball-tree:${owner}/${repo}@${sha}`;
+  const safeOwner = assertRepoPart(owner, 'owner');
+  const safeRepo = assertRepoPart(repo, 'repo');
+  const safeSha = assertSafeRef(sha);
+  const key = `tarball-tree:${safeOwner}/${safeRepo}@${safeSha}`;
   const cached = cacheDb().prepare('SELECT body FROM raw WHERE key = ?').get(key) as { body: string } | undefined;
   if (cached) return JSON.parse(cached.body) as TreeEntry[];
   try {
     const tree = await ghApi<{ tree: TreeEntry[]; truncated: boolean }>(
-      `/repos/${owner}/${repo}/git/trees/${sha}?recursive=1`,
+      `/repos/${safeOwner}/${safeRepo}/git/trees/${encodeURIComponent(safeSha)}?recursive=1`,
       { maxAgeSec: 365 * 24 * 3600 },
     );
     if (!tree.truncated) return tree.tree;
-    log.warn(`tree of ${owner}/${repo} is truncated by GitHub; listing the tarball instead`);
+    log.warn(`tree of ${safeOwner}/${safeRepo} is truncated by GitHub; listing the tarball instead`);
   } catch (e) {
     if (!(e instanceof GitHubError) || (e.status !== 403 && e.status !== 429)) throw e;
-    log.warn(`GitHub API limit reached; listing ${owner}/${repo} from its tarball instead`);
+    log.warn(`GitHub API limit reached; listing ${safeOwner}/${safeRepo} from its tarball instead`);
   }
-  const entries = await tarballTree(owner, repo, sha);
-  if (/^[0-9a-f]{40}$/.test(sha)) cacheDb().prepare('INSERT OR REPLACE INTO raw (key, body, fetched_at) VALUES (?, ?, ?)').run(key, JSON.stringify(entries), Date.now());
+  const entries = await tarballTree(safeOwner, safeRepo, safeSha);
+  if (/^[0-9a-f]{40}$/.test(safeSha)) cacheDb().prepare('INSERT OR REPLACE INTO raw (key, body, fetched_at) VALUES (?, ?, ?)').run(key, JSON.stringify(entries), Date.now());
   return entries;
 }
 

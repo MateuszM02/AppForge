@@ -62,6 +62,69 @@ test('CLI lifecycle: version, status, doctor, doctor --fix, help, typo hint, and
   }
 });
 
+test('CLI help flags, strict validation, doctor --home isolation, and zsh completion loading', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-cli-flags-'));
+  const separateMem = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-cli-sepmem-'));
+  const isolatedHome = path.join(home, 'isolated');
+  try {
+    for (const topic of ['serve', 'setup', 'register', 'unregister', 'update-check']) {
+      const r = runCli([topic, '--help'], home);
+      assert.equal(r.status, 0, `${topic} --help: ${r.stderr}`);
+      assert.ok(r.stdout.length > 10, `${topic} --help empty`);
+    }
+
+    const dfh = runCli(['doctor', '--fix', '--help'], isolatedHome);
+    assert.equal(dfh.status, 0, dfh.stderr);
+    assert.equal(fs.existsSync(path.join(isolatedHome, 'install-manifest.json')), false);
+    assert.equal(fs.existsSync(path.join(isolatedHome, 'memory', 'INDEX.md')), false);
+
+    for (const args of [
+      ['memory', 'write', '--help'],
+      ['memory', 'recall', '-h'],
+    ]) {
+      const r = runCli(args, home);
+      assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+      assert.match(r.stdout, /memory/i);
+    }
+
+    for (const badArgs of [
+      ['help', 'toString'],
+      ['help', 'nonexistent'],
+      ['register', 'bogus'],
+      ['skills', 'search', 'pdf', '--kind', 'bogus'],
+      ['memory', 'recall', 'x', '--scope', 'bogus'],
+      ['config', 'list', '--bogus'],
+      ['repos', 'search', 'x', '--min-stars', ''],
+    ]) {
+      const r = runCli(badArgs, home);
+      assert.equal(r.status, 2, `expected exit 2 for ${badArgs.join(' ')}, got ${r.status}: ${r.stdout} ${r.stderr}`);
+    }
+
+    const badClient = runCli(['register', '--client', 'bogus'], home);
+    assert.equal(badClient.status, 2, `register --client bogus: ${badClient.stdout} ${badClient.stderr}`);
+
+    const docIso = spawnSync(process.execPath, [CLI, 'doctor', '--fix', '--home', isolatedHome, '--json'], {
+      encoding: 'utf8',
+      env: { ...process.env, APPFORGE_HOME: home, APPFORGE_MEMORY_DIR: separateMem, APPFORGE_NO_UPDATE_CHECK: '1' },
+    });
+    assert.equal(docIso.status, 0, docIso.stderr);
+    assert.ok(fs.existsSync(path.join(isolatedHome, 'memory', 'INDEX.md')));
+    assert.equal(fs.existsSync(path.join(separateMem, 'INDEX.md')), false);
+
+    const zshCheck = spawnSync('zsh', ['-c', `autoload -Uz compinit; compinit -i -d "${path.join(home, '.zcompdump')}"; source <("${process.execPath}" "${CLI}" completion zsh); echo "\${_comps[appforge]}"`], {
+      encoding: 'utf8',
+      env: { ...process.env, APPFORGE_HOME: home, APPFORGE_MEMORY_DIR: path.join(home, 'memory'), APPFORGE_NO_UPDATE_CHECK: '1' },
+    });
+    if (!zshCheck.error) {
+      assert.equal(zshCheck.status, 0, zshCheck.stderr);
+      assert.equal(zshCheck.stdout.trim(), '_appforge');
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(separateMem, { recursive: true, force: true });
+  }
+});
+
 test('CLI config: list markers, set, get, reset key, reset all, path', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-cli-cfg-'));
   try {

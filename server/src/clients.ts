@@ -164,12 +164,8 @@ function registerClaude(remove: boolean): ClientResult {
   const cli = findClaude();
   if (!cli && !fs.existsSync(claudeJson) && !fs.existsSync(path.join(os.homedir(), '.claude'))) return { client: 'Claude Code', status: 'not-installed' };
   const entry = { type: 'stdio', ...serverCommand(), env: {} };
-  if (cli) {
-    const isCmd = process.platform === 'win32' && cli.toLowerCase().endsWith('.cmd');
-    const run = (args: string[]) =>
-      isCmd
-        ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cli, ...args], { encoding: 'utf8', timeout: 30_000, windowsHide: true })
-        : spawnSync(cli, args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  if (cli && !(process.platform === 'win32' && cli.toLowerCase().endsWith('.cmd'))) {
+    const run = (args: string[]) => spawnSync(cli, args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
     const had = run(['mcp', 'get', SERVER_NAME]).status === 0;
     if (remove) {
       if (!had) return { client: 'Claude Code', status: 'absent' };

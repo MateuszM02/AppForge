@@ -2,6 +2,29 @@
 
 All notable changes to AppForge are recorded here. Versions follow `package.json`.
 
+## 0.6.1 — 2026-12-28
+
+### CLI & Help
+- Added topic help for `serve`, `setup`, `register`, `unregister`, `update-check`, and `help`; `--help`/`-h` works anywhere before `--` without mutating state (including `doctor --fix --help` and `memory write|recall --help`).
+- Guarded `TOPIC_HELP` lookups with `Object.hasOwn` so `help toString` and unknown topics exit `2` with typo hints; rejected extra args and unknown flags across lifecycle, setup, config, and domain commands.
+- Added strict `parseFlags`/`intOpt`/`enumOpt` validation in `domain.ts`, rejecting empty/whitespace numeric flags and invalid `--scope`/`--kind`/`--client` values; fixed `skills install --project` scope default, manual-instruction exit code, `skills sources add|remove community`, `repos compare` per-repo error handling, `repos read` leading `/`, and `closeSkillBrowser()` cleanup.
+- Made `doctor --home DIR` also isolate and restore `APPFORGE_MEMORY_DIR` so user memory outside `--home` is never touched.
+- Prepend `path.dirname(process.execPath)` to `PATH` in `runNpm`; stop other private `node.exe` processes on Windows during `update`; detect Windows PowerShell profile paths in `writeInstallManifest`.
+
+### Core Fixes
+- `skill-browser`: `default: throw` in `skillDirs()`, cleanup `<dest>.appforge-tmp` on error, plugin root `SKILL.md` match, `try/catch` around `.mcp.json` parsing, and exported `closeSkillBrowser()`.
+- `memory`: explicit scope validation in `write()`; recreate `MemoryService` when `APPFORGE_MEMORY_DIR` changes.
+- `camofox-browser`: attach `child.once('error', ...)` after `spawn()` and fail fast in the startup poll loop.
+- `skill-sources`: `try/catch` around `parseRepo` in `pluginLocation()`; strip trailing `/` from `p.skills` entries.
+- `RepoRadar`: exported `close()` / `closeRadar()` registered via `ctx.onClose`, per-repo `try/catch` in `repo_compare`, fixed `repo_tree` `path: "/"` normalization, guarded `val == null` in `prisma-shim` comparisons, and `Object.hasOwn(models, rel)` in `include()`.
+- `server`: added `NUMBER_BOUNDS` and `validateValue()` in `config.ts`, `Object.hasOwn(ENCODERS, key)` in `models.ts`, pre-cache `JSON.parse` and `ghTree` ref/name validation in `github.ts`, broken-symlink-safe `dirSize()` and case-insensitive Windows `isSafePathInside()` in `fs-utils.ts`, and atomic `.claude.json` editing on Windows `.cmd` in `clients.ts`.
+- Build/scripts/hooks: wrote `dist/build.json` and `chmod 0755 dist/server/src/cli.js` in `build-reporadar.mjs`; fixed `unlinkSync` on POSIX in `eval-search.mjs`, `resolve_pools_dir()` / `shutil.which("claude")` in `eval-repo-finder.py`, and quote-stripping/context-manager fixes in `version-gate.py`.
+
+### Installers, Uninstallers & Completions
+- Added `skills sources` sub-actions to all three shell completions; fixed zsh `loadautofunc`/`compdef` guard; registered `appforge.cmd` and fixed `setup`/`--home`/`--project` completion in PowerShell.
+- Updated `install.sh` / `install.ps1` to accept `CI=1`/`true`, use `codeload.github.com` archives, fetch `latest-v24.x/SHASUMS256.txt` directly, check `nodeMajor` in `dist/build.json`, configure zsh `compinit -i` + clear `~/.zcompdump*`, avoid `chcp 65001 >nul` in `appforge.cmd`, and handle Windows `$PROFILE` creation.
+- Updated `uninstall.sh` / `uninstall.ps1` to skip `unregister all` when `--home`/`-HomeDir`/`APPFORGE_HOME` is set, never delete `APPFORGE_MEMORY_DIR`, use `ps -eo pid=,args=` on POSIX, check `Test-Path` after `Remove-Item`, and detach locked `$nodeDir` cleanup on Windows when `-SkipPid` is set.
+
 ## 0.6.0 — 2026-12-28
 
 ### Security & Correctness

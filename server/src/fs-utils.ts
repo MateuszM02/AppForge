@@ -29,7 +29,11 @@ export function dirSize(target: string): number {
     if (!st.isDirectory()) return st.size;
     for (const d of fs.readdirSync(target, { withFileTypes: true })) {
       const p = path.join(target, d.name);
-      total += d.isDirectory() ? dirSize(p) : fs.statSync(p).size;
+      try {
+        total += d.isDirectory() ? dirSize(p) : fs.statSync(p).size;
+      } catch {
+        // skip broken symlink or vanished entry
+      }
     }
   } catch {
     // missing or unreadable entry
@@ -41,7 +45,11 @@ export function dirSize(target: string): number {
 export function isSafePathInside(baseDir: string, candidate: string): boolean {
   const root = path.resolve(baseDir);
   const prefix = root.endsWith(path.sep) ? root : root + path.sep;
-  return path.resolve(candidate).startsWith(prefix);
+  const resolved = path.resolve(candidate);
+  if (process.platform === 'win32') {
+    return resolved.toLowerCase().startsWith(prefix.toLowerCase());
+  }
+  return resolved.startsWith(prefix);
 }
 
 export interface GitHeadInfo {

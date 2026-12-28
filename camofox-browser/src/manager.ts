@@ -103,9 +103,15 @@ export class CamofoxManager {
       log.info(`camofox exited (${code})`);
       if (this.child === child) this.child = null;
     });
+    let spawnErr: Error | null = null;
+    child.once('error', (err) => {
+      spawnErr = err;
+      if (this.child === child) this.child = null;
+    });
 
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
+      if (spawnErr) throw new BrowserError(`Could not start the browser server: ${(spawnErr as Error).message}`);
       if (child.exitCode !== null) throw new BrowserError(`The browser server stopped while starting:\n${tail.slice(-10).join('\n')}`);
       try {
         const r = await fetch(`${this.baseUrl}/health`, { signal: AbortSignal.timeout(2000) });

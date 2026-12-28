@@ -6,7 +6,7 @@ import type { CallToolResult, ServerNotification, ServerRequest } from '@modelco
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { fail, json, safe, text, type ForgeContext } from '../../server/src/context.js';
 import { githubToken, ghApi, ghHeadSha, ghRaw, ghTree, parseRepo } from '../../server/src/github.js';
-import { getSearch, isRunningHere, radar, searchSettings, startSearch, type RadarResult, type RadarSearch, type RadarStats } from './radar.js';
+import { closeRadar, getSearch, isRunningHere, radar, searchSettings, startSearch, type RadarResult, type RadarSearch, type RadarStats } from './radar.js';
 
 type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 
@@ -125,6 +125,7 @@ async function basicDetails(owner: string, repo: string) {
 
 export function registerRepoTools(ctx: ForgeContext): void {
   const { server } = ctx;
+  ctx.onClose(() => closeRadar());
 
   server.registerTool(
     'repo_search',
@@ -213,8 +214,8 @@ export function registerRepoTools(ctx: ForgeContext): void {
     safe(async (a) => {
       const rows = await Promise.all(
         a.repos.map(async (ref) => {
-          const { owner, repo } = parseRepo(ref);
           try {
+            const { owner, repo } = parseRepo(ref);
             if (!githubToken()) return await basicDetails(owner, repo);
             const d = await fullDetails(owner, repo, a.need, 'repo_compare');
             if (!d) return { repo: `${owner}/${repo}`, error: 'not found' };
@@ -239,7 +240,7 @@ export function registerRepoTools(ctx: ForgeContext): void {
               risks: (an.risks ?? []).slice(0, 4).map(riskText),
             };
           } catch (err) {
-            return { repo: `${owner}/${repo}`, error: err instanceof Error ? err.message : String(err) };
+            return { repo: ref, error: err instanceof Error ? err.message : String(err) };
           }
         }),
       );
@@ -264,7 +265,8 @@ export function registerRepoTools(ctx: ForgeContext): void {
       const { owner, repo } = parseRepo(a.repo);
       const sha = await ghHeadSha(owner, repo, a.ref ?? 'HEAD');
       const tree = await ghTree(owner, repo, sha);
-      const prefix = a.path ? a.path.replace(/^\/+|\/+$/g, '') + '/' : '';
+      const clean = (a.path ?? '').replace(/^\/+|\/+$/g, '');
+      const prefix = clean ? clean + '/' : '';
       const inside = tree.filter((t) => t.path.startsWith(prefix) && t.path !== prefix.slice(0, -1));
       const shown = a.recursive ? inside : inside.filter((t) => !t.path.slice(prefix.length).includes('/'));
       const lines = shown.slice(0, 500).map((t) => `${t.type === 'tree' ? 'dir ' : 'file'} ${t.path.slice(prefix.length)}${t.type === 'blob' && t.size !== undefined ? ` (${t.size} B)` : ''}`);

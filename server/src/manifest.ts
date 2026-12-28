@@ -35,12 +35,26 @@ export function writeInstallManifest(baseDir: string = dataDir(), overrides: Par
   const binCandidate = process.platform === 'win32' ? path.join(binDir, 'appforge.cmd') : path.join(binDir, 'appforge');
   const binFiles = overrides.binFiles ?? (fs.existsSync(binCandidate) ? [binCandidate] : []);
   const profiles: string[] = [];
-  for (const name of ['.profile', '.bashrc', '.zshrc', '.zprofile']) {
-    const p = path.join(os.homedir(), name);
-    try {
-      if (fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('# >>> appforge:')) profiles.push(p);
-    } catch {
-      // ignore unreadable profile
+  if (process.platform === 'win32') {
+    const docs = path.join(os.homedir(), 'Documents');
+    for (const p of [
+      path.join(docs, 'PowerShell', 'Microsoft.PowerShell_profile.ps1'),
+      path.join(docs, 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1'),
+    ]) {
+      try {
+        if (fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('# >>> appforge:')) profiles.push(p);
+      } catch {
+        // ignore unreadable profile
+      }
+    }
+  } else {
+    for (const name of ['.profile', '.bashrc', '.zshrc', '.zprofile']) {
+      const p = path.join(os.homedir(), name);
+      try {
+        if (fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('# >>> appforge:')) profiles.push(p);
+      } catch {
+        // ignore unreadable profile
+      }
     }
   }
   const manifest: InstallManifest = {

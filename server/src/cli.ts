@@ -3,14 +3,22 @@
 
 import { runConfig } from './cli/config-cmd.js';
 import { runMemory, runRepos, runSkills } from './cli/domain.js';
-import { suggestCommand, TOPIC_HELP, topLevelHelp } from './cli/help.js';
+import { suggestCommand, TOPIC_HELP, topLevelHelp, UsageError } from './cli/help.js';
 import { runCompletion, runDoctor, runStatus, runUninstall, runUpdate, runVersion } from './cli/lifecycle.js';
 import { runRegister, runSetup } from './cli/setup-cmd.js';
 import { VERSION } from './version.js';
 
+function hasHelpFlag(args: string[]): boolean {
+  for (const a of args) {
+    if (a === '--') return false;
+    if (a === '--help' || a === '-h') return true;
+  }
+  return false;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, sub, ...rest] = argv;
-  if (cmd && cmd !== 'help' && (sub === '--help' || sub === '-h') && TOPIC_HELP[cmd]) {
+  if (cmd && cmd !== 'help' && Object.hasOwn(TOPIC_HELP, cmd) && hasHelpFlag(argv.slice(1))) {
     console.log(TOPIC_HELP[cmd]);
     return 0;
   }
@@ -26,27 +34,38 @@ async function main(argv: string[]): Promise<number> {
       console.log(topLevelHelp());
       return 0;
     case 'help':
-      console.log(sub && TOPIC_HELP[sub] ? TOPIC_HELP[sub] : topLevelHelp());
-      return 0;
+      if (!sub) {
+        console.log(topLevelHelp());
+        return 0;
+      }
+      if (Object.hasOwn(TOPIC_HELP, sub)) {
+        console.log(TOPIC_HELP[sub]);
+        return 0;
+      }
+      {
+        const hint = suggestCommand(sub);
+        console.error(`Unknown command "${sub}".${hint ? ` Did you mean "${hint}"?` : ''}\n\n${topLevelHelp()}`);
+        return 2;
+      }
     case 'version':
     case '--version':
     case '-v':
-      return runVersion([sub, ...rest].filter(Boolean) as string[]);
+      return runVersion(argv.slice(1));
     case 'status':
-      return runStatus([sub, ...rest].filter(Boolean) as string[]);
+      return runStatus(argv.slice(1));
     case 'doctor':
-      return runDoctor([sub, ...rest].filter(Boolean) as string[]);
+      return runDoctor(argv.slice(1));
     case 'update':
-      return runUpdate([sub, ...rest].filter(Boolean) as string[]);
+      return runUpdate(argv.slice(1));
     case 'uninstall':
-      return runUninstall([sub, ...rest].filter(Boolean) as string[]);
+      return runUninstall(argv.slice(1));
     case 'completion':
-      return runCompletion(sub);
+      return runCompletion(sub, rest);
     case 'register':
     case 'unregister':
-      return runRegister(cmd, [sub, ...rest].filter(Boolean) as string[]);
+      return runRegister(cmd, argv.slice(1));
     case 'setup':
-      return runSetup(sub ?? 'all', rest[0]);
+      return runSetup(sub ?? 'all', rest[0], rest.slice(1));
     case 'memory':
       return runMemory(sub, rest);
     case 'skills':
@@ -56,6 +75,10 @@ async function main(argv: string[]): Promise<number> {
     case 'config':
       return runConfig(sub, rest);
     case 'update-check': {
+      if (argv.slice(1).length > 0) {
+        console.error(`Unknown option "${argv[1]}".\n\n${TOPIC_HELP['update-check']}`);
+        return 2;
+      }
       const { fetchLatestVersion, updateCommand } = await import('./update-check.js');
       const { compareVersions } = await import('./version.js');
       const latest = await fetchLatestVersion();
@@ -78,6 +101,6 @@ main(process.argv.slice(2)).then(
   },
   (e) => {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(1);
+    process.exit(e instanceof UsageError ? 2 : 1);
   },
 );

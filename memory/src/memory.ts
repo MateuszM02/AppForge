@@ -218,6 +218,9 @@ export class MemoryService {
     const title = input.title.trim().split('\n')[0]!.slice(0, 200);
     const body = input.body.trim();
     if (!title) throw new Error('A memory needs a title (one line saying what it is about).');
+    if (input.scope !== 'global' && input.scope !== 'project') {
+      throw new Error(`Invalid scope "${String(input.scope)}": use global or project.`);
+    }
     if (input.scope === 'project' && !input.project) throw new Error('A project memory needs a project.');
     const root = input.scope === 'global' ? this.globalRoot() : this.projectRoot(input.project!.key);
     if (input.project && input.scope === 'project') this.rememberProject(input.project);

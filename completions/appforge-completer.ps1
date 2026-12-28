@@ -1,4 +1,4 @@
-Register-ArgumentCompleter -Native -CommandName appforge -ScriptBlock {
+Register-ArgumentCompleter -Native -CommandName @('appforge', 'appforge.cmd') -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $tokens = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })
     $top = @('serve', 'version', 'status', 'doctor', 'update', 'update-check', 'uninstall', 'completion', 'register', 'unregister', 'setup', 'config', 'memory', 'skills', 'repos', 'help', '-h', '--help', '-v', '--version')
@@ -11,6 +11,9 @@ Register-ArgumentCompleter -Native -CommandName appforge -ScriptBlock {
 
     $cmd = $tokens[1]
     $sub = if ($tokens.Count -ge 3) { $tokens[2] } else { '' }
+    $prev = if ($wordToComplete -and $tokens.Count -ge 2) { $tokens[$tokens.Count - 2] } elseif ($tokens.Count -ge 1) { $tokens[$tokens.Count - 1] } else { '' }
+    if ($prev -eq '--home' -or $prev -eq '--project') { return }
+
     $opts = switch ($cmd) {
         'version' { @('--json') }
         'status' { @('--json') }
@@ -20,7 +23,11 @@ Register-ArgumentCompleter -Native -CommandName appforge -ScriptBlock {
         'completion' { @('zsh', 'bash', 'pwsh') }
         'register' { @('all', 'vscode', 'claude') }
         'unregister' { @('all', 'vscode', 'claude') }
-        'setup' { if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('all', 'browser', 'models') } else { @('small', 'balanced', 'best') } }
+        'setup' {
+            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('all', 'browser', 'models') }
+            elseif (($tokens.Count -eq 3 -and -not $wordToComplete) -or ($tokens.Count -eq 4 -and $wordToComplete -eq $tokens[3])) { @('small', 'balanced', 'best') }
+            else { @() }
+        }
         'config' { if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('list', 'get', 'set', 'reset', 'path') } else { @('--json') } }
         'memory' {
             if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) {
@@ -32,6 +39,8 @@ Register-ArgumentCompleter -Native -CommandName appforge -ScriptBlock {
         'skills' {
             if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) {
                 @('sync', 'list', 'search', 'get', 'show', 'install', 'lint', 'sources')
+            } elseif ($sub -eq 'sources' -and (($tokens.Count -eq 3 -and -not $wordToComplete) -or ($tokens.Count -eq 4 -and $wordToComplete -eq $tokens[3]))) {
+                @('list', 'add', 'enable', 'disable', 'remove')
             } else {
                 @('--force', '--kind', '--source', '--limit', '--client', '--scope', '--project', '--overwrite', '--accept-risks', '--json')
             }

@@ -81,7 +81,10 @@ def agent_terms(need):
               f'The user asks: "{need}"\nReply with JSON only: {{"also": ["phrase", ...], "topics": ["topic", ...]}}')
     empty = os.path.join(CACHE, "agent", "empty")
     os.makedirs(empty, exist_ok=True)
-    p = subprocess.run([shutil.which("claude"), "-p", "--model", AGENT_MODEL, "--tools", "", "--strict-mcp-config",
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        raise RuntimeError("claude CLI not found on PATH")
+    p = subprocess.run([claude_bin, "-p", "--model", AGENT_MODEL, "--tools", "", "--strict-mcp-config",
                         "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--no-session-persistence",
                         "--system-prompt", "You are a helpful assistant.", "--output-format", "json"],
                        input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=empty, timeout=300)
@@ -159,12 +162,12 @@ def parse_args():
     return ap.parse_args()
 
 
-def resolve_pools_dir(a):
-    stem = os.path.splitext(os.path.basename(a.gold))[0]
+def resolve_pools_dir(gold_path, refine, agent, tag):
+    stem = os.path.splitext(os.path.basename(gold_path))[0]
     base = "pools" if stem == "search-gold" else "pools-" + stem
     return os.path.join(
         CACHE,
-        base + ("-refine" if a.refine else "") + ("-agent" if a.agent else "") + (f"-{a.tag}" if a.tag else ""),
+        base + ("-refine" if refine else "") + ("-agent" if agent else "") + (f"-{tag}" if tag else ""),
     )
 
 
@@ -209,10 +212,10 @@ def main():
     os.makedirs(os.path.join(CACHE, "agent"), exist_ok=True)
     global POOLS, REFINE, AGENT, AGENT_FROM
     REFINE, AGENT = a.refine, a.agent or bool(a.agent_from)
-    POOLS = resolve_pools_dir(a)
+    POOLS = resolve_pools_dir(a.gold, a.refine, AGENT, a.tag)
     os.makedirs(POOLS, exist_ok=True)
     if a.agent_from:
-        AGENT_FROM = POOLS.replace("-agent-" + a.tag, "-agent-" + a.agent_from)
+        AGENT_FROM = resolve_pools_dir(a.gold, a.refine, True, a.agent_from)
     gold = json.load(open(a.gold, encoding="utf-8"))["prompts"]
     idx = select_indices(gold, a)
     if a.fetch:

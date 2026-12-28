@@ -4,6 +4,11 @@ import { configDiff, getSetting, loadConfig, resetSetting, setSetting } from '..
 import { paths } from '../paths.js';
 
 export async function runConfig(sub: string | undefined, rest: string[]): Promise<number> {
+  const unknown = rest.find((a) => a.startsWith('--') && a !== '--json');
+  if (unknown && sub !== 'set') {
+    console.error(`Unknown config flag "${unknown}". Run \`appforge help config\`.`);
+    return 2;
+  }
   const wantJson = rest.includes('--json');
   const args = rest.filter((a) => a !== '--json');
   switch (sub) {

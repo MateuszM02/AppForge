@@ -50,6 +50,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 # Yes/no question (default yes). Never blocks when nobody can answer (curl | sh reads the script from stdin).
 confirm() {
   [ "${APPFORGE_AUTO_INSTALL:-}" = "1" ] && return 0
+  [ "${CI:-}" = "1" ] || [ "${CI:-}" = "true" ] && return 1
   [ -r /dev/tty ] || return 1
   printf '%s [Y/n] ' "$1" > /dev/tty
   read -r answer < /dev/tty || return 1
@@ -90,7 +91,7 @@ get_app_dir() {
     archive="$tmp/appforge.tar.gz"
     stage="$tmp/src"
     mkdir -p "$stage"
-    if ! curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$REF" -o "$archive"; then
+    if ! curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$archive"; then
       rm -rf "$tmp"
       echo "Failed to download AppForge archive" >&2
       exit 1
@@ -114,16 +115,20 @@ install_node() {
   case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) echo "Unsupported system $(uname -s)"; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=x64 ;; arm64|aarch64) arch=arm64 ;; *) echo "Unsupported CPU $(uname -m)"; exit 1 ;; esac
   echo "Downloading Node.js 24 LTS ($os-$arch)..."
-  version=$(curl -fsSL https://nodejs.org/dist/index.json | tr '{' '\n' | grep '"version":"v24\.' | grep -v '"lts":false' | head -1 | sed 's/.*"version":"\(v[^"]*\)".*/\1/')
-  [ -n "$version" ] || { echo "Could not find a Node.js 24 LTS release"; exit 1; }
-  name="node-$version-$os-$arch"
+  sums=$(curl -fsSL "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt")
+  line=$(printf '%s\n' "$sums" | grep -E " node-v24\.[0-9]+\.[0-9]+-$os-$arch\.tar\.gz\$" | head -1)
+  expected=$(printf '%s\n' "$line" | awk '{print $1}')
+  filename=$(printf '%s\n' "$line" | awk '{print $2}')
+  [ -n "$expected" ] && [ -n "$filename" ] || { echo "Could not find a Node.js 24 LTS release for $os-$arch"; exit 1; }
+  name="${filename%.tar.gz}"
+  version="${name#node-}"
+  version="${version%-$os-$arch}"
   mkdir -p "$BASE"
   tmp=$(mktemp -d "$BASE/.node-dl-XXXXXX")
-  curl -fsSL "https://nodejs.org/dist/$version/$name.tar.gz" -o "$tmp/$name.tar.gz"
-  expected=$(curl -fsSL "https://nodejs.org/dist/$version/SHASUMS256.txt" | grep " $name.tar.gz\$" | cut -d' ' -f1)
-  actual=$(sha256 "$tmp/$name.tar.gz")
-  [ -n "$expected" ] && [ "$expected" = "$actual" ] || { rm -rf "$tmp"; echo "Node.js download is corrupt (SHA-256 mismatch)"; exit 1; }
-  tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+  curl -fsSL "https://nodejs.org/dist/latest-v24.x/$filename" -o "$tmp/$filename"
+  actual=$(sha256 "$tmp/$filename")
+  [ "$expected" = "$actual" ] || { rm -rf "$tmp"; echo "Node.js download is corrupt (SHA-256 mismatch)"; exit 1; }
+  tar -xzf "$tmp/$filename" -C "$tmp"
   rm -rf "$NODE_DIR"
   mv "$tmp/$name" "$NODE_DIR"
   rm -rf "$tmp"
@@ -135,7 +140,9 @@ json_version() { [ -f "$1" ] && sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1"
 build_appforge() {
   want=$(json_version "$APP_DIR/package.json")
   built=$(json_version "$APP_DIR/dist/build.json")
-  if [ -n "$built" ] && [ "$built" = "$want" ] && [ -d "$APP_DIR/node_modules" ]; then
+  want_node=$("$NODE_DIR/bin/node" -p "process.versions.node.split('.')[0]")
+  built_node=$([ -f "$APP_DIR/dist/build.json" ] && sed -n 's/.*"nodeMajor": *\([0-9]*\).*/\1/p' "$APP_DIR/dist/build.json" | head -1 || true)
+  if [ -n "$built" ] && [ "$built" = "$want" ] && [ "$built_node" = "$want_node" ] && [ -d "$APP_DIR/node_modules" ]; then
     echo "AppForge $want is already built."
     return
   fi
@@ -193,7 +200,14 @@ EOF
     if [ -f "$APP_DIR/completions/_appforge" ]; then
       cp "$APP_DIR/completions/_appforge" "$comp_dir/_appforge"
       if [ -f "$HOME/.zshrc" ] || [ "$(uname -s)" = "Darwin" ]; then
-        add_managed_block "$HOME/.zshrc" "appforge:completion" "fpath=(\"$comp_dir\" \$fpath)"
+        zsh_comp_block="fpath=(\"$comp_dir\" \$fpath)
+if (( \$+functions[compdef] )); then
+  autoload -Uz _appforge && compdef _appforge appforge
+else
+  autoload -Uz compinit && compinit -i
+fi"
+        add_managed_block "$HOME/.zshrc" "appforge:completion" "$zsh_comp_block"
+        rm -f "$HOME"/.zcompdump* 2>/dev/null || true
       fi
     fi
     if [ -f "$APP_DIR/completions/appforge.bash" ]; then

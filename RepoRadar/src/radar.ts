@@ -70,9 +70,21 @@ interface Headless {
   getSearch(id: string): Promise<RadarSearch | null>;
   reference(prompt: string): Promise<{ refQueries: string[]; excludeFullNames: string[] } | null>;
   repoDetails(fullName: string, need?: string, rerank?: SearchSettings['rerank']): Promise<{ evidence: Record<string, unknown>; analysis: Record<string, unknown> } | null>;
+  close?(): Promise<void>;
 }
 
 let loaded: Promise<Headless> | null = null;
+
+export async function closeRadar(): Promise<void> {
+  if (!loaded) return;
+  try {
+    const h = await loaded;
+    await h.close?.();
+  } catch {
+    // ignore close errors on shutdown
+  }
+  loaded = null;
+}
 
 export function radar(): Promise<Headless> {
   loaded ??= (async () => {

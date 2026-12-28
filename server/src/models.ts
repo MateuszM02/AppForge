@@ -100,7 +100,8 @@ export const isProfile = (name: string): name is ProfileName => (PROFILE_NAMES a
 export function resolveModels(r: { modelProfile: string; embedModel: string; rerankModel: string; rerankWeight: number; poolSize: number; rerankPool: number }) {
   const profile: ProfileName = isProfile(r.modelProfile) ? r.modelProfile : 'best';
   const p = PROFILES[profile];
-  const encoder = (key: string, kind: 'embed' | 'rerank'): EncoderModel => ENCODERS[key] ?? { id: key, kind, mb: 0, pooling: 'mean', readme: true };
+  const encoder = (key: string, kind: 'embed' | 'rerank'): EncoderModel =>
+    Object.hasOwn(ENCODERS, key) ? ENCODERS[key]! : { id: key, kind, mb: 0, pooling: 'mean', readme: true };
   const rerank = encoder(r.rerankModel || p.rerank, 'rerank');
   return {
     profile,

@@ -9,8 +9,10 @@ import { buildQueries, qualifiersFor } from '../RepoRadar/headless/fetch.js';
 import { rankCandidates, type RankCandidate } from '../RepoRadar/headless/rank.js';
 import { prisma } from '../RepoRadar/headless/prisma-shim.js';
 import { parseJsonc, registeredIn } from '../server/src/clients.js';
-import { loadConfig } from '../server/src/config.js';
+import { loadConfig, setSetting } from '../server/src/config.js';
+import { dirSize } from '../server/src/fs-utils.js';
 import { ghApi, ghRaw, parseRepo } from '../server/src/github.js';
+import { resolveModels } from '../server/src/models.js';
 import { projectFromDir } from '../server/src/project.js';
 import { pluginLocation } from '../skill-sources/src/sync.js';
 import { Catalog } from '../skill-sources/src/catalog.js';
@@ -184,6 +186,47 @@ test('sqlite: prisma-shim handles undefined sort values consistently and catalog
   } finally {
     if (saved === undefined) delete process.env.APPFORGE_RADAR_DB_DIR;
     else process.env.APPFORGE_RADAR_DB_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('0.6.1 regressions: config bounds, models Object.hasOwn, prisma null lte, broken symlink dirSize, malformed pluginLocation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-reg061-'));
+  const savedHome = process.env.APPFORGE_HOME;
+  const savedDb = process.env.APPFORGE_RADAR_DB_DIR;
+  try {
+    process.env.APPFORGE_HOME = dir;
+    process.env.APPFORGE_RADAR_DB_DIR = dir;
+
+    assert.throws(() => setSetting('memory.maxEntries', '0'));
+    assert.throws(() => setSetting('memory.maxMB', '0'));
+    assert.throws(() => setSetting('browser.maxSnapshotChars', '0'));
+    assert.throws(() => setSetting('repos.modelProfile', 'nope'));
+
+    const cfg = loadConfig(true);
+    cfg.repos.embedModel = 'constructor';
+    const models = resolveModels(cfg.repos);
+    assert.equal(models.embed.id, 'constructor');
+    assert.equal(models.embed.kind, 'embed');
+
+    await prisma.repo.create({ data: { fullName: 'a/null-stars', name: 'null-stars', owner: 'a' } });
+    await prisma.repo.create({ data: { fullName: 'b/fifty', name: 'fifty', owner: 'b', stars: 50 } });
+    const matched = await prisma.repo.findMany({ where: { stars: { lte: 100 } } });
+    assert.deepEqual(matched.map((r) => r.fullName), ['b/fifty']);
+    await prisma.$disconnect();
+
+    const sub = path.join(dir, 'sz');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(sub, 'ok.txt'), 'hello');
+    fs.symlinkSync(path.join(dir, 'does-not-exist'), path.join(sub, 'broken'));
+    assert.ok(dirSize(sub) >= 5);
+
+    assert.equal(pluginLocation(src, sha, { name: 'bad', source: { source: 'url', url: 'https://github.com/only-owner' } }), null);
+  } finally {
+    if (savedHome === undefined) delete process.env.APPFORGE_HOME;
+    else process.env.APPFORGE_HOME = savedHome;
+    if (savedDb === undefined) delete process.env.APPFORGE_RADAR_DB_DIR;
+    else process.env.APPFORGE_RADAR_DB_DIR = savedDb;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
