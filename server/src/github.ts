@@ -116,7 +116,7 @@ function assertRepoPart(value: string, label: string): string {
 }
 
 function assertSafeRef(ref: string): string {
-  if (!ref || ref.includes('..') || /[\s?#\\\0]/.test(ref)) {
+  if (!ref || ref.startsWith('-') || ref.includes('..') || /[\s?#\\\0]/.test(ref)) {
     throw new Error(`Invalid GitHub ref: "${ref}"`);
   }
   return ref;
@@ -270,17 +270,20 @@ export async function ghRawBuffer(owner: string, repo: string, ref: string, file
 
 /** The commit SHA a branch (default: the repo's default branch) points at. Free when unchanged (ETag). */
 export async function ghHeadSha(owner: string, repo: string, ref = 'HEAD'): Promise<string> {
-  if (/^[0-9a-f]{40}$/.test(ref)) return ref;
+  const safeOwner = assertRepoPart(owner, 'owner');
+  const safeRepo = assertRepoPart(repo, 'repo');
+  const safeRef = assertSafeRef(ref);
+  if (/^[0-9a-f]{40}$/.test(safeRef)) return safeRef;
   // git's own protocol costs no API quota; the API (with ETag) is the fallback when git is missing.
-  const viaGit = lsRemote(owner, repo, ref);
+  const viaGit = lsRemote(safeOwner, safeRepo, safeRef);
   if (viaGit) return viaGit;
-  const commit = await ghApi<{ sha: string }>(`/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`);
+  const commit = await ghApi<{ sha: string }>(`/repos/${safeOwner}/${safeRepo}/commits/${encodeURIComponent(safeRef)}`);
   return commit.sha;
 }
 
 function lsRemote(owner: string, repo: string, ref: string): string | null {
   try {
-    const r = spawnSync('git', ['ls-remote', `https://github.com/${owner}/${repo}.git`, ref], {
+    const r = spawnSync('git', ['ls-remote', '--', `https://github.com/${owner}/${repo}.git`, ref], {
       encoding: 'utf8',
       timeout: 20_000,
       windowsHide: true,

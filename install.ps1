@@ -259,6 +259,7 @@ function Install-Shim([string]$dir, [string]$node) {
         foreach ($prof in $profileDirs) {
             if (Test-Path $prof) {
                 $txt = Get-Content $prof -Raw
+                if ($null -eq $txt) { $txt = "" }
                 if ($txt -notmatch [regex]::Escape($markerStart)) {
                     Write-Utf8NoBom $prof ($txt.TrimEnd() + $block)
                 }

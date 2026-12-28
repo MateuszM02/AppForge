@@ -164,18 +164,22 @@ EOF
   case ":$PATH:" in
     *":$TOOL_BIN:"*) ;;
     *)
-      if [ "$(uname -s)" = "Darwin" ]; then
-        targets="$HOME/.zshrc $HOME/.zprofile $HOME/.profile"
-      else
-        targets="$HOME/.profile $HOME/.bashrc"
-        [ -f "$HOME/.zshrc" ] && targets="$targets $HOME/.zshrc"
-      fi
-      for rc in $targets; do
+      add_path_if() {
+        rc="$1"
         if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || { [ "$(uname -s)" = "Darwin" ] && [ "$rc" = "$HOME/.zshrc" ]; }; then
           add_managed_block "$rc" "appforge:path" 'export PATH="$HOME/.local/bin:$PATH"'
           path_added=1
         fi
-      done
+      }
+      if [ "$(uname -s)" = "Darwin" ]; then
+        add_path_if "$HOME/.zshrc"
+        add_path_if "$HOME/.zprofile"
+        add_path_if "$HOME/.profile"
+      else
+        add_path_if "$HOME/.profile"
+        add_path_if "$HOME/.bashrc"
+        [ -f "$HOME/.zshrc" ] && add_path_if "$HOME/.zshrc"
+      fi
       if [ "$path_added" = "1" ]; then
         echo "Added ~/.local/bin to your PATH (new terminals will find 'appforge')."
       fi

@@ -14,6 +14,7 @@ KEEP_DATA=0
 PURGE_DATA=0
 KEEP_BROWSER=0
 CUSTOM_HOME="${APPFORGE_HOME:-}"
+SKIP_PID=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -21,6 +22,11 @@ while [ $# -gt 0 ]; do
     --keep-data) KEEP_DATA=1 ;;
     --purge-data) PURGE_DATA=1 ;;
     --keep-browser) KEEP_BROWSER=1 ;;
+    --skip-pid)
+      shift
+      [ $# -gt 0 ] || { echo "--skip-pid requires a PID" >&2; exit 2; }
+      SKIP_PID="$1"
+      ;;
     --home)
       shift
       [ $# -gt 0 ] || { echo "--home requires a directory" >&2; exit 2; }
@@ -91,7 +97,13 @@ else
   echo "AppForge's CLI is not there; remove 'appforge' from VS Code's mcp.json and run 'claude mcp remove appforge' if needed."
 fi
 
-pkill -f "$BASE/node/bin/node" 2>/dev/null || true
+if [ -n "$SKIP_PID" ]; then
+  for pid in $(pgrep -f "$BASE/node/bin/node" 2>/dev/null || true); do
+    [ "$pid" = "$SKIP_PID" ] || kill -TERM "$pid" 2>/dev/null || true
+  done
+else
+  pkill -f "$BASE/node/bin/node" 2>/dev/null || true
+fi
 remove "$TOOL_BIN/appforge"
 for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.zprofile"; do
   strip_profile "$rc"

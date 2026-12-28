@@ -140,17 +140,19 @@ export async function installMarkdownItem(item: CatalogItem, opts: InstallOpts):
   const loc = item.location!;
   const text = await ghRaw(loc.owner, loc.repo, loc.ref, loc.path);
   if (!text) throw new Error(`Could not fetch ${loc.path}`);
-  const base = path.posix.basename(loc.path, '.md');
+  const base = safeName(path.posix.basename(loc.path, '.md'));
+  let root: string;
   let dest: string;
   if (opts.client === 'claude') {
-    const root = opts.scope === 'user' ? path.join(os.homedir(), '.claude') : path.join(requireDir(opts.projectDir), '.claude');
+    root = opts.scope === 'user' ? path.join(os.homedir(), '.claude') : path.join(requireDir(opts.projectDir), '.claude');
     dest = path.join(root, item.kind === 'command' ? 'commands' : 'agents', `${base}.md`);
   } else if (opts.client === 'vscode') {
-    const root = path.join(requireDir(opts.projectDir), '.github');
+    root = path.join(requireDir(opts.projectDir), '.github');
     dest = item.kind === 'command' ? path.join(root, 'prompts', `${base}.prompt.md`) : path.join(root, 'agents', `${base}.agent.md`);
   } else {
     return { installed: false, note: `${opts.client} has no standard place for Claude ${item.kind}s; here is the file.`, content: text };
   }
+  if (!isSafePathInside(root, dest)) throw new Error(`Refusing unsafe install path for ${item.name}`);
   if (fs.existsSync(dest) && !opts.overwrite) return { installed: false, reason: `${dest} already exists; pass overwrite=true.` };
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, text);

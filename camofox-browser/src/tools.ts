@@ -63,7 +63,14 @@ function snapshotResult(tabId: string, s: Snapshot, prefix = '', maxChars = Infi
 
 /** Netscape cookies.txt (what browser "export cookies" extensions write) -> Playwright cookies. */
 const MAX_COOKIE_FILE_BYTES = 5 * 1024 * 1024;
-const BLOCKED_HOSTS = new Set(['169.254.169.254', 'metadata.google.internal', 'metadata.goog']);
+const BLOCKED_HOSTS = new Set([
+  '169.254.169.254',
+  '[::ffff:169.254.169.254]',
+  '[::ffff:a9fe:a9fe]',
+  '[fd00:ec2::254]',
+  'metadata.google.internal',
+  'metadata.goog',
+]);
 
 /** Only http(s) URLs, blocking cloud instance metadata hosts before starting the browser. */
 export function validateBrowserUrl(raw: string): string {

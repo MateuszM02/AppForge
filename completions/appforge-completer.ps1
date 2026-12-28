@@ -20,8 +20,8 @@ Register-ArgumentCompleter -Native -CommandName appforge -ScriptBlock {
         'completion' { @('zsh', 'bash', 'pwsh') }
         'register' { @('all', 'vscode', 'claude') }
         'unregister' { @('all', 'vscode', 'claude') }
-        'setup' { if ($tokens.Count -le 3) { @('all', 'browser', 'models') } else { @('small', 'balanced', 'best') } }
-        'config' { if ($tokens.Count -le 3) { @('list', 'get', 'set', 'reset', 'path') } else { @('--json') } }
+        'setup' { if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('all', 'browser', 'models') } else { @('small', 'balanced', 'best') } }
+        'config' { if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('list', 'get', 'set', 'reset', 'path') } else { @('--json') } }
         'memory' {
             if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) {
                 @('stats', 'list', 'recall', 'read', 'write', 'forget', 'consolidate', 'reindex', 'reset', 'path')

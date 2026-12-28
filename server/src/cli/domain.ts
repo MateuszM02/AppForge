@@ -14,6 +14,16 @@ function flagValue(args: string[], flag: string): string | undefined {
   return pref ? pref.slice(flag.length + 1) : undefined;
 }
 
+function intFlag(args: string[], flag: string, fallback?: number, min = 1): number | undefined {
+  const raw = flagValue(args, flag);
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`Invalid value "${raw}" for ${flag}: expected an integer >= ${min}.`);
+  }
+  return n;
+}
+
 function positionals(args: string[], valueFlags: string[]): string[] {
   const out: string[] = [];
   const vf = new Set(valueFlags);
@@ -56,8 +66,8 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
       const scope = (flagValue(rest, '--scope') ?? 'all') as Scope | 'all';
       const projectArg = flagValue(rest, '--project');
       const project = scope === 'global' ? undefined : resolveProject(projectArg, []);
-      const limit = Number(flagValue(rest, '--limit') ?? '10');
-      const budgetTokens = Number(flagValue(rest, '--budget') ?? String(loadConfig().memory.recallBudgetTokens));
+      const limit = intFlag(rest, '--limit', 10, 1)!;
+      const budgetTokens = intFlag(rest, '--budget', loadConfig().memory.recallBudgetTokens, 1)!;
       const hits = await mem.recall({ query, scope, project, limit, budgetTokens });
       if (wantJson) console.log(JSON.stringify(hits, null, 2));
       else if (!hits.length) console.log('No matching memories.');
@@ -150,7 +160,7 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
         const hits = await sb.search(query, {
           kind: flagValue(rest, '--kind') as ItemKind | undefined,
           source: flagValue(rest, '--source'),
-          limit: flagValue(rest, '--limit') ? Number(flagValue(rest, '--limit')) : undefined,
+          limit: intFlag(rest, '--limit', undefined, 1),
         });
         if (wantJson) console.log(JSON.stringify(hits, null, 2));
         else if (!hits.length) console.log(`No skills match "${query}".`);
@@ -263,11 +273,11 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
       const licenseArg = flagValue(rest, '--license');
       const id = await startSearch(need, {
         language: flagValue(rest, '--language') ?? null,
-        minStars: flagValue(rest, '--min-stars') ? Number(flagValue(rest, '--min-stars')) : null,
-        pushedWithinDays: flagValue(rest, '--pushed-within') ? Number(flagValue(rest, '--pushed-within')) : null,
+        minStars: intFlag(rest, '--min-stars', undefined, 0) ?? null,
+        pushedWithinDays: intFlag(rest, '--pushed-within', undefined, 1) ?? null,
         license: licenseArg ? licenseArg.split(',').map((l) => l.trim()).filter(Boolean) : undefined,
       });
-      const waitSec = Number(flagValue(rest, '--wait') ?? String(loadConfig().repos.waitSeconds));
+      const waitSec = intFlag(rest, '--wait', loadConfig().repos.waitSeconds, 0)!;
       const deadline = Date.now() + waitSec * 1000;
       let s = await getSearch(id);
       while (s && s.status !== 'completed' && s.status !== 'failed' && Date.now() < deadline) {
@@ -316,9 +326,9 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
         return 2;
       }
       const { owner, repo } = parseRepo(pos[0]);
-      const sha = await ghHeadSha(owner, repo, flagValue(rest, '--ref') ?? 'HEAD');
       const subPath = (flagValue(rest, '--path') ?? '').replace(/^\/+|\/+$/g, '');
-      const maxDepth = Number(flagValue(rest, '--depth') ?? '3');
+      const maxDepth = intFlag(rest, '--depth', 3, 1)!;
+      const sha = await ghHeadSha(owner, repo, flagValue(rest, '--ref') ?? 'HEAD');
       const entries = (await ghTree(owner, repo, sha)).filter((e) => {
         if (subPath && !e.path.startsWith(subPath + '/') && e.path !== subPath) return false;
         const rel = subPath ? e.path.slice(subPath.length).replace(/^\//, '') : e.path;

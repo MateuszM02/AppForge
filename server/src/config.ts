@@ -192,11 +192,11 @@ function walk(obj: unknown, dotted: string): { parent: Record<string, unknown>; 
   const parts = dotted.split('.');
   let cur = obj;
   for (const p of parts.slice(0, -1)) {
-    if (!isObject(cur) || !(p in cur)) throw new Error(`Unknown setting "${dotted}"`);
+    if (!isObject(cur) || !Object.hasOwn(cur, p)) throw new Error(`Unknown setting "${dotted}"`);
     cur = cur[p];
   }
   const key = parts[parts.length - 1]!;
-  if (!isObject(cur) || !(key in cur)) throw new Error(`Unknown setting "${dotted}"`);
+  if (!isObject(cur) || !Object.hasOwn(cur, key)) throw new Error(`Unknown setting "${dotted}"`);
   return { parent: cur, key };
 }
 

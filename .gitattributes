@@ -6,5 +6,6 @@
 *.mjs text eol=lf
 *.py text eol=lf
 completions/* text eol=lf
+completions/*.ps1 text eol=crlf
 *.json text eol=lf
 *.md text eol=lf

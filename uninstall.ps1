@@ -13,7 +13,8 @@ param(
     [switch]$KeepData,
     [switch]$PurgeData,
     [switch]$KeepBrowser,
-    [string]$HomeDir = ""
+    [string]$HomeDir = "",
+    [int]$SkipPid = 0
 )
 
 & {
@@ -54,7 +55,7 @@ if ($cli -and (Test-Path $node)) {
 $nodePrefix = $nodeDir
 if (-not $nodePrefix.EndsWith("\")) { $nodePrefix += "\" }
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodePrefix, [StringComparison]::OrdinalIgnoreCase) } |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodePrefix, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $SkipPid } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Remove-IfThere (Join-Path $toolBin "appforge.cmd")

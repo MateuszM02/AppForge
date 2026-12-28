@@ -24,6 +24,7 @@ test('github: rejects non-api.github.com origins, path traversal, and invalid re
   await assert.rejects(() => ghRaw('owner', 'repo', 'main', '../../../../other/repo/main/.env'), /Invalid GitHub file path/i);
   await assert.rejects(() => ghRaw('owner', 'repo', 'main', 'a\\b.txt'), /Invalid GitHub file path/i);
   await assert.rejects(() => ghRaw('owner', 'repo', '../main', 'README.md'), /Invalid GitHub ref/i);
+  await assert.rejects(() => ghRaw('owner', 'repo', '--upload-pack=evil', 'README.md'), /Invalid GitHub ref/i);
   assert.throws(() => parseRepo('../evil/repo'), /Invalid GitHub|Expected/);
   assert.throws(() => parseRepo('owner/repo?x=1'), /Invalid GitHub/);
   assert.deepEqual(parseRepo('MateuszM02/AppForge'), { owner: 'MateuszM02', repo: 'AppForge' });
@@ -62,6 +63,8 @@ test('browser: enforces strict cookie domain suffix matching and validates URL s
   assert.throws(() => validateBrowserUrl('file:///etc/passwd'), /http:\/\/ and https:\/\//i);
   assert.throws(() => validateBrowserUrl('javascript:alert(1)'), /http:\/\/ and https:\/\//i);
   assert.throws(() => validateBrowserUrl('http://169.254.169.254/latest/meta-data/'), /metadata host/i);
+  assert.throws(() => validateBrowserUrl('http://[::ffff:169.254.169.254]/latest/meta-data/'), /metadata host/i);
+  assert.throws(() => validateBrowserUrl('http://[fd00:ec2::254]/latest/meta-data/'), /metadata host/i);
 });
 
 test('sync: pluginLocation rejects spoofed github.com substrings and http URLs', () => {

@@ -8,6 +8,28 @@ import { checkManifestDrift, parseReleaseNotes, writeInstallManifest } from '../
 import { dataDir, paths, repoRoot } from '../paths.js';
 import { compareVersions, readVersion, VERSION } from '../version.js';
 
+function resolveNpmInvocation(args: string[]): { cmd: string; args: string[] } {
+  const execDir = path.dirname(process.execPath);
+  const candidates =
+    process.platform === 'win32'
+      ? [path.join(execDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+      : [path.join(execDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')];
+  for (const npmCli of candidates) {
+    if (fs.existsSync(npmCli)) return { cmd: process.execPath, args: [npmCli, ...args] };
+  }
+  if (process.platform === 'win32') {
+    return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', 'npm.cmd', ...args] };
+  }
+  return { cmd: 'npm', args };
+}
+
+function runNpm(args: string[], extraEnv: NodeJS.ProcessEnv = {}): number {
+  const inv = resolveNpmInvocation(args);
+  const res = spawnSync(inv.cmd, inv.args, { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
+  if (res.error) console.error(`Failed to run npm: ${res.error.message}`);
+  return res.status ?? 1;
+}
+
 function takeFlagValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
   if (idx !== -1 && idx + 1 < args.length) return args[idx + 1];
@@ -222,20 +244,22 @@ export async function runUpdate(args: string[]): Promise<number> {
       return 1;
     }
   }
+  const beforeHead = git(['rev-parse', 'HEAD']).stdout.trim();
   const pullRes = git(['pull', '--ff-only']);
   if (pullRes.status !== 0) {
     console.error(`git pull failed: ${(pullRes.stderr || pullRes.stdout).trim()}`);
     return 1;
   }
+  const afterHead = git(['rev-parse', 'HEAD']).stdout.trim();
 
   const afterVer = readVersion(repoRoot);
-  if (compareVersions(afterVer, VERSION) !== 0 || !fs.existsSync(path.join(repoRoot, 'dist', 'reporadar', 'headless.mjs'))) {
+  const headChanged = Boolean(beforeHead && afterHead && beforeHead !== afterHead);
+  if (headChanged || compareVersions(afterVer, VERSION) !== 0 || !fs.existsSync(path.join(repoRoot, 'dist', 'reporadar', 'headless.mjs'))) {
     console.log(`Rebuilding AppForge (${VERSION} -> ${afterVer})...`);
-    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const ci = spawnSync(npmCmd, ['ci', '--no-audit', '--no-fund'], { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, CAMOFOX_SKIP_DOWNLOAD: '1' } });
-    if (ci.status !== 0) return ci.status ?? 1;
-    const bld = spawnSync(npmCmd, ['run', 'build', '--silent'], { cwd: repoRoot, stdio: 'inherit' });
-    if (bld.status !== 0) return bld.status ?? 1;
+    const ciCode = runNpm(['ci', '--no-audit', '--no-fund'], { CAMOFOX_SKIP_DOWNLOAD: '1' });
+    if (ciCode !== 0) return ciCode;
+    const bldCode = runNpm(['run', 'build', '--silent']);
+    if (bldCode !== 0) return bldCode;
   }
 
   writeInstallManifest(dataDir(), { version: afterVer });
@@ -261,6 +285,7 @@ export async function runUninstall(args: string[]): Promise<number> {
   if (args.includes('--keep-browser')) mapped.push(isWin ? '-KeepBrowser' : '--keep-browser');
   const home = takeFlagValue(args, '--home');
   if (home) mapped.push(isWin ? '-HomeDir' : '--home', home);
+  mapped.push(isWin ? '-SkipPid' : '--skip-pid', String(process.pid));
 
   const res = isWin
     ? spawnSync('powershell', ['-ExecutionPolicy', 'Bypass', '-File', script, ...mapped], { stdio: 'inherit' })

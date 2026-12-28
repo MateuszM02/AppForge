@@ -53,6 +53,10 @@ test('CLI lifecycle: version, status, doctor, doctor --fix, help, typo hint, and
 
     const badSetup = runCli(['setup', 'small'], home);
     assert.equal(badSetup.status, 2);
+
+    const badDepth = runCli(['repos', 'tree', 'a/b', '--depth', 'abc'], home);
+    assert.notEqual(badDepth.status, 0);
+    assert.match(badDepth.stderr, /Invalid value "abc"/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
