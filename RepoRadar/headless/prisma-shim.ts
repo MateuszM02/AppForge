@@ -32,7 +32,7 @@ const DEFAULTS: Record<string, Doc> = {
 };
 
 /** Keys the pipeline looks rows up by; SQLite indexes them so lookups stay fast as the cache grows. */
-const INDEXED = ['githubId', 'fullName', 'repoId', 'searchQueryId', 'inputHash', 'queryHash'];
+const INDEXED = ['githubId', 'fullName', 'repoId', 'searchQueryId', 'inputHash', 'queryHash', 'createdAt', 'enrichedAt'];
 
 function dbFile(): string {
   const dir = process.env.APPFORGE_RADAR_DB_DIR || path.join(process.cwd(), '.reporadar');

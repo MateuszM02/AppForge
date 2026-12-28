@@ -85,6 +85,8 @@ interface Located {
 const STARTER_TAG = 'starter';
 
 export class MemoryService {
+  private projectCache = new Map<string, { mtimeMs: number; ref: ProjectRef }>();
+
   constructor(
     readonly dir: string,
     private readonly limits: () => MemoryLimits,
@@ -132,11 +134,18 @@ export class MemoryService {
     }
   }
 
-  /** The project a store belongs to (PROJECT.json), or just its key when that file is missing. */
+  /** The project a store belongs to (PROJECT.json), cached by mtimeMs. */
   private readProject(key: string): ProjectRef {
+    const file = path.join(this.projectRoot(key), 'PROJECT.json');
     try {
-      return JSON.parse(fs.readFileSync(path.join(this.projectRoot(key), 'PROJECT.json'), 'utf8')) as ProjectRef;
+      const mtimeMs = fs.statSync(file).mtimeMs;
+      const hit = this.projectCache.get(key);
+      if (hit && hit.mtimeMs === mtimeMs) return hit.ref;
+      const ref = JSON.parse(fs.readFileSync(file, 'utf8')) as ProjectRef;
+      this.projectCache.set(key, { mtimeMs, ref });
+      return ref;
     } catch {
+      this.projectCache.delete(key);
       return { key, name: key, dir: null, remote: null };
     }
   }
@@ -147,8 +156,14 @@ export class MemoryService {
 
   private rememberProject(p: ProjectRef): void {
     const root = this.projectRoot(p.key);
+    const file = path.join(root, 'PROJECT.json');
     fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(path.join(root, 'PROJECT.json'), JSON.stringify(p, null, 2) + '\n');
+    fs.writeFileSync(file, JSON.stringify(p, null, 2) + '\n');
+    try {
+      this.projectCache.set(p.key, { mtimeMs: fs.statSync(file).mtimeMs, ref: p });
+    } catch {
+      this.projectCache.delete(p.key);
+    }
   }
 
   /** Every store with its scope, for listing and limits. */
@@ -372,6 +387,7 @@ export class MemoryService {
     const marker = path.join(this.dir, '.starter-seeded');
     if (opts.empty) fs.writeFileSync(marker, 'reset --empty\n');
     else fs.rmSync(marker, { force: true });
+    this.projectCache.clear();
     await this.init();
     return items.length;
   }

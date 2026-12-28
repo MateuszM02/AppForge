@@ -177,8 +177,13 @@ export async function discoverTopics(
     cache[k] = { at: Date.now(), topics: items.map((t) => ({ name: t.name, text: [t.display_name ?? t.name.replace(/-/g, ' '), t.short_description].filter(Boolean).join(': ') })) };
   }));
   if (calls) {
+    // Cap topic cache at 500 entries (drop oldest) and write atomically via temp + rename.
+    const entries = Object.entries(cache).sort((a, b) => b[1].at - a[1].at).slice(0, 500);
+    const capped = Object.fromEntries(entries);
     fs.mkdirSync(deps.cacheDir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(cache));
+    const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(tmp, JSON.stringify(capped));
+    fs.renameSync(tmp, file);
   }
   const found = [...new Map(keywords.flatMap((k) => cache[k]?.topics ?? []).map((t) => [t.name, t])).values()];
   if (!found.length) return { topics: [], queries: [], calls };

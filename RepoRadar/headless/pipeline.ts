@@ -117,9 +117,9 @@ export async function runAppForgeSearch(id: string, prompt: string, filters: Sea
   try {
     await setJob(id, { status: 'running', stage: 'fetch', progress: 5 });
     process.env.APPFORGE_MODEL_IDLE_MS = String(s.modelIdleMinutes * 60_000);
-    // Both models load (seconds each, the 4B reranker most) while GitHub is searched.
+    // Warm only the embedding model during fetch; load the reranker lazily once stage 2 actually needs it.
     void warm(s.embed, 'embed').catch(() => undefined);
-    void warm(s.rerank, 'rerank').catch(() => undefined);
+    let rerankWarmed = false;
     const found = await findRepos(prompt, filters, { ...s, expandTopics: EXPAND.topics, expandPool: EXPAND.pool }, {
       client: github,
       embed: (texts) => embed(s.embed, texts),
@@ -128,6 +128,10 @@ export async function runAppForgeSearch(id: string, prompt: string, filters: Sea
       readmeHeads: !s.rerank.readme ? undefined : (names) => readmeHeads(names),
       reference: buildReferenceContext(prompt).catch(() => null),
     }, async (stage, run) => {
+      if (stage === 'rank' && !rerankWarmed) {
+        rerankWarmed = true;
+        void warm(s.rerank, 'rerank').catch(() => undefined);
+      }
       const progress = { fetch: 5, embed: 15, expand: 20, rank: 30 }[stage];
       if (progress) await setJob(id, { stage, progress });
       return timed(stage, run);

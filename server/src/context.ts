@@ -65,9 +65,9 @@ export function text(t: string): CallToolResult {
   return { content: [{ type: 'text', text: t }] };
 }
 
-/** Pretty JSON tool answer (agents read it fine and it stays machine-parseable). */
+/** Compact JSON tool answer (machine-parseable, saves ~20-35% tokens over pretty-printing). */
 export function json(value: unknown): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
 /** A tool failure the agent can read and act on (not a protocol error). */

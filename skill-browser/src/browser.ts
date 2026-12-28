@@ -117,8 +117,18 @@ export class SkillBrowser {
     if (item.kind === 'skill') {
       const { sha, tree } = await this.treeAt(loc);
       const prefix = loc.path ? loc.path + '/' : '';
-      out.files = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix)).map((t) => t.path.slice(prefix.length));
-      out.content = await ghRaw(loc.owner, loc.repo, sha, `${prefix}SKILL.md`);
+      const allFiles = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix)).map((t) => t.path.slice(prefix.length));
+      out.files = allFiles.slice(0, SKILL_FILES_LIMIT);
+      out.totalFiles = allFiles.length;
+      if (allFiles.length > SKILL_FILES_LIMIT) out.filesTruncated = true;
+      const content = await ghRaw(loc.owner, loc.repo, sha, `${prefix}SKILL.md`);
+      if (content !== null && content.length > SKILL_CONTENT_LIMIT) {
+        out.content = truncate(content, SKILL_CONTENT_LIMIT);
+        out.totalChars = content.length;
+        out.truncated = true;
+      } else {
+        out.content = content;
+      }
     } else if (item.kind === 'plugin') {
       const { sha, tree } = await this.treeAt(loc);
       const prefix = loc.path ? loc.path + '/' : '';
@@ -133,9 +143,10 @@ export class SkillBrowser {
       };
       const readme = await ghRaw(loc.owner, loc.repo, sha, `${prefix}README.md`);
       out.readme = readme ? truncate(readme, 6000) : null;
+    } else if (item.kind === 'mcp') {
+      out.content = item.extra.server;
     } else {
-      const text = await ghRaw(loc.owner, loc.repo, loc.ref, loc.path);
-      out.content = item.kind === 'mcp' ? item.extra.server : text;
+      out.content = await ghRaw(loc.owner, loc.repo, loc.ref, loc.path);
     }
     return out;
   }
@@ -208,6 +219,7 @@ export class SkillBrowser {
     const tmp = `${dest}.appforge-tmp`;
     const resolvedTmp = path.resolve(tmp) + path.sep;
     fs.rmSync(tmp, { recursive: true, force: true });
+    const safeEntries: Array<{ filePath: string; target: string }> = [];
     let executableFiles = 0;
     for (const f of files) {
       const rel = f.path.slice(prefix.length);
@@ -217,11 +229,14 @@ export class SkillBrowser {
       const target = path.resolve(tmp, ...segs);
       if (!target.startsWith(resolvedTmp)) continue;
       if (/^(scripts|hooks)\/|\.mcp\.json$/i.test(rel) || /\.(sh|ps1|py|js|mjs|cjs|bat|cmd|exe)$/i.test(rel)) executableFiles++;
-      const buf = await ghRawBuffer(loc.owner, loc.repo, sha, f.path);
-      if (!buf) continue;
+      safeEntries.push({ filePath: f.path, target });
+    }
+    await mapPool(safeEntries, 8, async ({ filePath, target }) => {
+      const buf = await ghRawBuffer(loc.owner, loc.repo, sha, filePath);
+      if (!buf) return;
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, buf);
-    }
+    });
     fs.rmSync(dest, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.renameSync(tmp, dest);
@@ -339,6 +354,23 @@ function safeName(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 80) || 'skill';
 }
 
+const SKILL_CONTENT_LIMIT = 12_000;
+const SKILL_FILES_LIMIT = 80;
+
+async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= items.length) return;
+        out[i] = await fn(items[i]!);
+      }
+    }),
+  );
+  return out;
+}
 function truncate(s: string, n: number): string {
   return s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s;
 }

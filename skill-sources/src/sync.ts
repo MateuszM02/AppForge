@@ -71,6 +71,29 @@ async function pool<T, R>(items: T[], n: number, run: (t: T) => Promise<R>): Pro
 const dirOf = (p: string) => p.split('/').slice(0, -1).join('/');
 const baseName = (p: string) => p.split('/').pop()!.replace(/\.md$/i, '');
 
+export function indexTreeByDir(tree: TreeEntry[]): { blobCounts: Map<string, number>; licenseByDir: Map<string, string> } {
+  const blobCounts = new Map<string, number>();
+  const licenseByDir = new Map<string, string>();
+  for (const t of tree) {
+    if (t.type !== 'blob') continue;
+    const parts = t.path.split('/');
+    // Record license file in its containing dir (prefer LICENSE.txt over LICENSE).
+    const base = parts[parts.length - 1];
+    if (base === 'LICENSE.txt' || base === 'LICENSE') {
+      const dir = parts.slice(0, -1).join('/');
+      if (base === 'LICENSE.txt' || !licenseByDir.has(dir)) licenseByDir.set(dir, t.path);
+    }
+    // Accumulate blob counts for every ancestor directory.
+    let prefix = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}/${parts[i]}` : parts[i]!;
+      blobCounts.set(prefix, (blobCounts.get(prefix) ?? 0) + 1);
+    }
+    blobCounts.set('', (blobCounts.get('') ?? 0) + 1);
+  }
+  return { blobCounts, licenseByDir };
+}
+
 /** SKILL.md files under `prefix` -> skill items. */
 async function skillsUnder(
   src: SkillSourceConfig,
@@ -79,7 +102,9 @@ async function skillsUnder(
   prefix: string,
   plugin: string | null,
   idPrefix: string,
+  idx?: ReturnType<typeof indexTreeByDir>,
 ): Promise<CatalogItem[]> {
+  const treeIdx = idx ?? indexTreeByDir(tree);
   const files = tree.filter((t) => t.type === 'blob' && /(^|\/)SKILL\.md$/.test(t.path) && (prefix === '' || t.path.startsWith(prefix)));
   const items = await pool(files, 8, async (f): Promise<CatalogItem | null> => {
     const md = await ghRaw(src.owner, src.repo, sha, f.path);
@@ -87,7 +112,7 @@ async function skillsUnder(
     const fm = frontMatter(md);
     const dir = dirOf(f.path);
     const name = str(fm.name) ?? baseName(dir);
-    const licenseFile = tree.find((t) => t.path === `${dir}/LICENSE.txt` || t.path === `${dir}/LICENSE`)?.path ?? null;
+    const licenseFile = treeIdx.licenseByDir.get(dir) ?? null;
     return {
       id: `${idPrefix}skill/${plugin ? plugin + '/' : ''}${name}`,
       source: src.key,
@@ -99,16 +124,16 @@ async function skillsUnder(
       license: str(fm.license) ?? (licenseFile ? `see ${licenseFile}` : null),
       homepage: `https://github.com/${src.owner}/${src.repo}/tree/${sha}/${dir}`,
       location: { owner: src.owner, repo: src.repo, ref: sha, path: dir },
-      extra: { files: tree.filter((t) => t.type === 'blob' && t.path.startsWith(dir + '/')).length },
+      extra: { files: treeIdx.blobCounts.get(dir) ?? 0 },
     };
   });
   return items.filter((i): i is CatalogItem => i !== null);
 }
 
 /** commands/*.md, agents/*.md and .mcp.json of a plugin folder in the same repo. */
-async function pluginComponents(src: SkillSourceConfig, sha: string, tree: TreeEntry[], dir: string, plugin: string): Promise<CatalogItem[]> {
+async function pluginComponents(src: SkillSourceConfig, sha: string, tree: TreeEntry[], dir: string, plugin: string, idx?: ReturnType<typeof indexTreeByDir>): Promise<CatalogItem[]> {
   const prefix = dir ? dir + '/' : '';
-  const out: CatalogItem[] = await skillsUnder(src, sha, tree, prefix + 'skills/', plugin, `${src.key}/`);
+  const out: CatalogItem[] = await skillsUnder(src, sha, tree, prefix + 'skills/', plugin, `${src.key}/`, idx);
   const mdFiles = tree.filter((t) => t.type === 'blob' && new RegExp(`^${escapeRe(prefix)}(commands|agents)/[^/]+\\.md$`).test(t.path));
   const md = await pool(mdFiles, 8, async (f): Promise<CatalogItem | null> => {
     const text = await ghRaw(src.owner, src.repo, sha, f.path);
@@ -195,6 +220,7 @@ async function marketplaceItems(src: SkillSourceConfig, sha: string, tree: TreeE
   const raw = await ghRaw(src.owner, src.repo, sha, '.claude-plugin/marketplace.json');
   if (!raw) return [];
   const mkt = JSON.parse(raw) as { name: string; plugins: MarketplacePlugin[] };
+  const idx = indexTreeByDir(tree);
   const out: CatalogItem[] = [];
   for (const p of mkt.plugins ?? []) {
     const loc = pluginLocation(src, sha, p);
@@ -220,16 +246,17 @@ async function marketplaceItems(src: SkillSourceConfig, sha: string, tree: TreeE
     };
     out.push(pluginItem);
     if (inRepo && loc) {
-      // A marketplace entry can name its skills explicitly (anthropics/skills does), else look in <plugin>/skills.
+      const added: CatalogItem[] = [];
       if (p.skills?.length) {
         for (const s of p.skills) {
           const dir = [loc.path, s.replace(/^\.\/?/, '')].filter(Boolean).join('/');
-          out.push(...(await skillsUnder(src, sha, tree, dir + '/', p.name, `${src.key}/`)));
+          added.push(...(await skillsUnder(src, sha, tree, dir + '/', p.name, `${src.key}/`, idx)));
         }
       } else {
-        out.push(...(await pluginComponents(src, sha, tree, loc.path, p.name)));
+        added.push(...(await pluginComponents(src, sha, tree, loc.path, p.name, idx)));
       }
-      pluginItem.extra.components = out.filter((i) => i.plugin === p.name).map((i) => `${i.kind}:${i.name}`);
+      out.push(...added);
+      pluginItem.extra.components = added.map((i) => `${i.kind}:${i.name}`);
     }
   }
   return out;

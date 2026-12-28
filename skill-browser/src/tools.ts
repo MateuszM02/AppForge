@@ -112,7 +112,7 @@ export function registerSkillTools(ctx: ForgeContext): void {
       inputSchema: { source: z.string().optional(), force: z.boolean().optional().describe('Rebuild even if nothing changed.') },
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    safe(async (a) => json(await skillBrowser().sync({ force: a.force ?? true, source: a.source }))),
+    safe(async (a) => json(await skillBrowser().sync({ force: a.force ?? false, source: a.source }))),
   );
 
   server.registerTool(
