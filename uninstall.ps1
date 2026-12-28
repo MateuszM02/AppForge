@@ -1,29 +1,41 @@
 # AppForge uninstaller for Windows: reverses install.ps1.
 #
-#   powershell -ExecutionPolicy Bypass -File AppForge\uninstall.ps1
+#   powershell -ExecutionPolicy Bypass -File AppForge\uninstall.ps1 [-Yes] [-KeepData] [-PurgeData] [-KeepBrowser] [-HomeDir DIR]
 #   (or: irm https://raw.githubusercontent.com/MateuszM02/AppForge/main/uninstall.ps1 | iex)
 #
-# Always removes: the VS Code / Claude Code registrations, the `appforge` command, the private Node.js, the downloaded
-# copy of AppForge in %LOCALAPPDATA%\AppForge\app, caches, models, browser profiles and APPFORGE_* environment variables.
-# Asks first (Enter = yes) before deleting your memory and settings, and before deleting the Camoufox browser
-# (other programs may use it). A folder you cloned yourself is left alone; delete it when you like.
-# APPFORGE_AUTO_UNINSTALL=1 answers yes to everything.
+# Always removes: the VS Code / Claude Code registrations, the `appforge` command, PowerShell completions, the private
+# Node.js, the downloaded copy of AppForge, caches, models, browser profiles, and install-manifest.json.
+# Keeps your memory and settings by default (asks [y/N], or pass -PurgeData). A folder you cloned yourself is left alone.
+
+param(
+    [Alias("y")]
+    [switch]$Yes,
+    [switch]$KeepData,
+    [switch]$PurgeData,
+    [switch]$KeepBrowser,
+    [string]$HomeDir = ""
+)
 
 & {
 $ErrorActionPreference = "Continue"
-$base = Join-Path $env:LOCALAPPDATA "AppForge"
+$autoYes = $Yes -or ($env:APPFORGE_AUTO_UNINSTALL -eq "1")
+$base = if ($HomeDir) { $HomeDir } elseif ($env:APPFORGE_HOME) { $env:APPFORGE_HOME } else { Join-Path $env:LOCALAPPDATA "AppForge" }
 $nodeDir = Join-Path $base "node"
 $toolBin = Join-Path $env:USERPROFILE ".local\bin"
 
-function Confirm-Step([string]$question) {
-    if ($env:APPFORGE_AUTO_UNINSTALL -eq "1") { return $true }
+function Confirm-DefaultNo([string]$question) {
+    if ($autoYes) { return $true }
     if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { return $false }
-    $answer = Read-Host "$question [Y/n]"
-    return -not ($answer -match "^\s*n(o)?\s*$")
+    $answer = Read-Host "$question [y/N]"
+    return ($answer -match "^\s*y(es)?\s*$")
 }
 
 function Remove-IfThere([string]$path) {
     if (Test-Path $path) { Remove-Item -Recurse -Force $path -ErrorAction SilentlyContinue; Write-Host "Removed $path" }
+}
+
+function Write-Utf8NoBom([string]$path, [string]$content) {
+    [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
 }
 
 # Where is the built CLI? The folder this script is in, else the downloaded copy.
@@ -39,36 +51,69 @@ if ($cli -and (Test-Path $node)) {
 }
 
 # Stop a running AppForge (its browser server too) so its files can be deleted.
+$nodePrefix = $nodeDir
+if (-not $nodePrefix.EndsWith("\")) { $nodePrefix += "\" }
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodeDir) } |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodePrefix, [StringComparison]::OrdinalIgnoreCase) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Remove-IfThere (Join-Path $toolBin "appforge.cmd")
 if ((Test-Path $toolBin) -and -not (Get-ChildItem $toolBin -Force)) {
     Remove-Item $toolBin
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    [Environment]::SetEnvironmentVariable("Path", (($userPath -split ";") | Where-Object { $_ -and $_ -ne $toolBin }) -join ";", "User")
+    if ($userPath) {
+        $remaining = @($userPath -split ";" | Where-Object { $_ -and $_ -ne $toolBin })
+        $nextPath = if ($remaining.Count -gt 0) { $remaining -join ";" } else { $null }
+        [Environment]::SetEnvironmentVariable("Path", $nextPath, "User")
+    }
     Write-Host "Removed $toolBin from your PATH (it was empty)."
 }
 
-foreach ($name in [Environment]::GetEnvironmentVariables("User").Keys) {
-    if ($name -like "APPFORGE_*") { [Environment]::SetEnvironmentVariable($name, $null, "User"); Write-Host "Removed environment variable $name" }
-}
-
-foreach ($sub in "app", "node", "cache", "models", "browser", "logs", "node-new") { Remove-IfThere (Join-Path $base $sub) }
-
-if ((Test-Path (Join-Path $base "memory")) -or (Test-Path (Join-Path $base "config.json"))) {
-    if (Confirm-Step "Delete your AppForge memory and settings in $base?") {
-        Remove-IfThere (Join-Path $base "memory")
-        Remove-IfThere (Join-Path $base "config.json")
-    } else {
-        Write-Host "Kept $base\memory and config.json; a later install uses them again."
+# Remove managed PowerShell completion blocks.
+$profileDirs = @(
+    (Join-Path $env:USERPROFILE "Documents\PowerShell\Microsoft.PowerShell_profile.ps1"),
+    (Join-Path $env:USERPROFILE "Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+)
+foreach ($prof in $profileDirs) {
+    if (Test-Path $prof) {
+        $txt = Get-Content $prof -Raw
+        if ($txt -match "(?s)# >>> appforge:completion >>>.*?# <<< appforge:completion <<<") {
+            $cleaned = ($txt -replace "(?s)\r?\n?# >>> appforge:completion >>>.*?# <<< appforge:completion <<<\r?\n?", "`r`n").Trim()
+            Write-Utf8NoBom $prof ($cleaned + $(if ($cleaned) { "`r`n" } else { "" }))
+            Write-Host "Removed AppForge completion block from $prof"
+        }
     }
 }
+
+foreach ($sub in "app", "node", "cache", "models", "browser", "logs", "node-new", "completions", "install-manifest.json") {
+    Remove-IfThere (Join-Path $base $sub)
+}
+
+$deletingData = $false
+if ((Test-Path (Join-Path $base "memory")) -or (Test-Path (Join-Path $base "config.json"))) {
+    if ($KeepData) {
+        Write-Host "Kept $base\memory and config.json."
+    } elseif ($PurgeData -or (-not $autoYes -and (Confirm-DefaultNo "Delete your AppForge memory and settings in $base?"))) {
+        Remove-IfThere (Join-Path $base "memory")
+        Remove-IfThere (Join-Path $base "config.json")
+        $deletingData = $true
+    } else {
+        Write-Host "Kept $base\memory and config.json; pass -PurgeData to delete them."
+    }
+}
+
+foreach ($name in [Environment]::GetEnvironmentVariables("User").Keys) {
+    if ($name -like "APPFORGE_*") {
+        if (-not $deletingData -and ($name -eq "APPFORGE_HOME" -or $name -eq "APPFORGE_MEMORY_DIR")) { continue }
+        [Environment]::SetEnvironmentVariable($name, $null, "User")
+        Write-Host "Removed environment variable $name"
+    }
+}
+
 if ((Test-Path $base) -and -not (Get-ChildItem $base -Force)) { Remove-Item $base }
 
 $camoufox = Join-Path $env:LOCALAPPDATA "camoufox"
-if ((Test-Path $camoufox) -and (Confirm-Step "Delete the Camoufox browser download ($camoufox, ~300 MB; other camofox tools use it too)?")) {
+if (-not $KeepBrowser -and (Test-Path $camoufox) -and (Confirm-DefaultNo "Delete the Camoufox browser download ($camoufox, ~300 MB; other camofox tools use it too)?")) {
     Remove-IfThere $camoufox
 }
 

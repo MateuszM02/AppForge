@@ -38,7 +38,11 @@ test('VS Code registration is idempotent, keeps other servers and makes a backup
   const saved = { APPDATA: process.env.APPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME };
   process.env.APPDATA = appdata;
   process.env.XDG_CONFIG_HOME = appdata;
-  const user = path.join(appdata, 'Code', 'User');
+  process.env.HOME = appdata;
+  const user =
+    process.platform === 'darwin'
+      ? path.join(appdata, 'Library', 'Application Support', 'Code', 'User')
+      : path.join(appdata, 'Code', 'User');
   fs.mkdirSync(user, { recursive: true });
   fs.writeFileSync(path.join(user, 'mcp.json'), '{\n  // mine\n  "servers": { "other": { "type": "stdio", "command": "x" }, },\n}\n');
   try {

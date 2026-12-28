@@ -106,12 +106,19 @@ export function withLanguage(need: string, f: SearchFilters = {}): SearchFilters
   return named ? { ...f, language: LANGUAGES[named] } : f;
 }
 
+function sanitizeQualifier(raw: string): string {
+  return raw.trim().toLowerCase().replace(/["'\\\r\n\0]/g, '').replace(/\s+/g, '-');
+}
+
 /** Search qualifiers for the tool's filters (repeated language: and license: qualifiers are OR-ed by GitHub). */
 export function qualifiersFor(f: SearchFilters = {}, now = new Date()): string {
   const q = ['archived:false'];
-  const lang = f.language?.trim().toLowerCase();
+  const lang = f.language ? sanitizeQualifier(f.language) : '';
   if (lang) q.push(...(lang === 'javascript' ? ['javascript', 'typescript'] : [lang]).map((l) => `language:"${l}"`));
-  for (const l of f.license ?? []) q.push(`license:${l.trim().toLowerCase()}`);
+  for (const l of f.license ?? []) {
+    const clean = sanitizeQualifier(l);
+    if (clean) q.push(`license:${clean}`);
+  }
   if (f.minStars) q.push(`stars:>=${Math.floor(f.minStars)}`);
   if (f.pushedWithinDays) q.push(`pushed:>=${new Date(now.getTime() - f.pushedWithinDays * 86_400_000).toISOString().slice(0, 10)}`);
   return q.join(' ');

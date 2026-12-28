@@ -14,7 +14,10 @@ let ready: Promise<void> | null = null;
 /** The one memory service of this process (also used by the CLI). */
 export async function memoryService(ctx: Pick<ForgeContext, 'config'>): Promise<MemoryService> {
   if (!service) service = new MemoryService(paths.memory, () => ctx.config().memory);
-  ready ??= service.init();
+  ready ??= service.init().catch((e) => {
+    ready = null;
+    throw e;
+  });
   await ready;
   return service;
 }

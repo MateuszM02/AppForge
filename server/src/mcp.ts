@@ -7,6 +7,7 @@ import { createContext } from './context.js';
 import { logger, redirectConsoleToStderr } from './log.js';
 import { VERSION } from './version.js';
 import { registerForgeTools } from './forge.js';
+import { closeGithubCache } from './github.js';
 import { registerMemoryTools } from '../../memory/src/tools.js';
 import { registerSkillTools } from '../../skill-browser/src/tools.js';
 import { registerRepoTools } from '../../RepoRadar/src/tools.js';
@@ -30,6 +31,7 @@ export function buildServer() {
     { instructions: INSTRUCTIONS, capabilities: { tools: {}, prompts: {}, resources: {}, logging: {} } },
   );
   const { ctx, close } = createContext(server);
+  ctx.onClose(() => closeGithubCache());
   const cfg = loadConfig();
   if (cfg.tools.memory) registerMemoryTools(ctx);
   if (cfg.tools.skills) registerSkillTools(ctx);

@@ -95,6 +95,16 @@ export const DEFAULTS = {
 export type Config = typeof DEFAULTS;
 
 let cached: Config | null = null;
+let cachedMeta: { file: string; mtimeMs: number; size: number } | null = null;
+
+function configMeta(file: string): { file: string; mtimeMs: number; size: number } {
+  try {
+    const st = fs.statSync(file);
+    return { file, mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return { file, mtimeMs: -1, size: -1 };
+  }
+}
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -133,22 +143,47 @@ function applyEnv(cfg: Config): Config {
   const out = structuredClone(cfg) as unknown as Record<string, unknown>;
   for (const [section, value] of Object.entries(out)) {
     if (!isObject(value)) {
-      const env = process.env[`APPFORGE_${section.toUpperCase()}`];
-      if (env !== undefined) out[section] = coerce(env, value);
+      const name = `APPFORGE_${section.toUpperCase()}`;
+      const env = process.env[name];
+      if (env !== undefined) {
+        try {
+          out[section] = coerce(env, value);
+        } catch (e) {
+          process.stderr.write(`[config] ignoring invalid ${name}: ${e instanceof Error ? e.message : String(e)}\n`);
+        }
+      }
       continue;
     }
     for (const [key, leaf] of Object.entries(value)) {
       if (isObject(leaf) || Array.isArray(leaf)) continue;
-      const env = process.env[`APPFORGE_${section.toUpperCase()}_${key.toUpperCase()}`];
-      if (env !== undefined) value[key] = coerce(env, leaf);
+      const name = `APPFORGE_${section.toUpperCase()}_${key.toUpperCase()}`;
+      const env = process.env[name];
+      if (env !== undefined) {
+        try {
+          value[key] = coerce(env, leaf);
+        } catch (e) {
+          process.stderr.write(`[config] ignoring invalid ${name}: ${e instanceof Error ? e.message : String(e)}\n`);
+        }
+      }
     }
   }
   return out as unknown as Config;
 }
 
 export function loadConfig(fresh = false): Config {
-  if (cached && !fresh) return cached;
+  const meta = configMeta(paths.config);
+  if (
+    cached &&
+    !fresh &&
+    cachedMeta &&
+    cachedMeta.file === meta.file &&
+    cachedMeta.mtimeMs === meta.mtimeMs &&
+    cachedMeta.size === meta.size
+  ) {
+    return cached;
+  }
   cached = applyEnv(merge(structuredClone(DEFAULTS), readFileConfig()));
+  cachedMeta = meta;
   return cached;
 }
 

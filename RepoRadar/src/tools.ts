@@ -35,7 +35,16 @@ function formatResult(r: RadarResult): string {
  * Licences asked for per search. RepoRadar only prefers them (a mismatch scores lower); the tool promises
  * "allowed licences", so other licences are left out here, and the answer says how many.
  */
+const MAX_LICENCE_FILTERS = 100;
 const licenceFilters = new Map<string, string[]>();
+
+function rememberLicenceFilter(id: string, licenses: string[]): void {
+  if (licenceFilters.size >= MAX_LICENCE_FILTERS) {
+    const oldest = licenceFilters.keys().next().value;
+    if (oldest !== undefined) licenceFilters.delete(oldest);
+  }
+  licenceFilters.set(id, licenses);
+}
 
 function formatSearch(s: RadarSearch): string {
   if (s.status === 'failed') return `Search ${s.searchId} failed: ${s.error ?? 'unknown error'}`;
@@ -145,7 +154,7 @@ export function registerRepoTools(ctx: ForgeContext): void {
         license: a.license,
         includeSmallProjects: a.includeSmallProjects,
       });
-      if (a.license?.length) licenceFilters.set(id, a.license);
+      if (a.license?.length) rememberLicenceFilter(id, a.license);
       const res = await waitFor(id, ctx.config().repos.waitSeconds, extra);
       return text(res ? formatSearch(res) : `Search started: ${id}. Call repo_search_result with this id.`);
     }),

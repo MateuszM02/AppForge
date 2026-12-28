@@ -22,7 +22,10 @@ function short(d: string, n = 220): string {
 
 export function registerSkillTools(ctx: ForgeContext): void {
   const { server } = ctx;
-  ctx.onClose(() => browser?.close());
+  ctx.onClose(() => {
+    browser?.close();
+    browser = null;
+  });
 
   server.registerTool(
     'skill_search',

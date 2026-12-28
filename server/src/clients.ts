@@ -58,7 +58,27 @@ export function parseJsonc(text: string): unknown {
       i++;
     } else out += c;
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1') || '{}');
+  // Strip trailing commas before } or ] outside JSON string literals.
+  let cleaned = '';
+  let inQuoted = false;
+  for (let i = 0; i < out.length; i++) {
+    const c = out[i]!;
+    if (inQuoted) {
+      cleaned += c;
+      if (c === '\\') cleaned += out[++i] ?? '';
+      else if (c === '"') inQuoted = false;
+    } else if (c === '"') {
+      inQuoted = true;
+      cleaned += c;
+    } else if (c === ',') {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j]!)) j++;
+      if (out[j] !== '}' && out[j] !== ']') cleaned += c;
+    } else {
+      cleaned += c;
+    }
+  }
+  return JSON.parse(cleaned.trim() || '{}');
 }
 
 function outcome(r: 'changed' | 'unchanged', remove: boolean, before: unknown): ClientResult['status'] {
@@ -121,11 +141,20 @@ function registerVsCode(remove: boolean): ClientResult[] {
 }
 
 function findClaude(): string | null {
-  const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
-  const dirs = [path.join(os.homedir(), '.local', 'bin'), ...(process.env.PATH ?? '').split(path.delimiter)];
+  const exes = process.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
+  const extraDirs =
+    process.platform === 'darwin'
+      ? ['/opt/homebrew/bin', '/usr/local/bin']
+      : process.platform === 'win32'
+        ? [path.join(process.env.APPDATA ?? '', 'npm')]
+        : ['/usr/local/bin'];
+  const dirs = [path.join(os.homedir(), '.local', 'bin'), ...extraDirs, ...(process.env.PATH ?? '').split(path.delimiter)];
   for (const d of dirs) {
-    const p = path.join(d, exe);
-    if (d && fs.existsSync(p)) return p;
+    if (!d) continue;
+    for (const exe of exes) {
+      const p = path.join(d, exe);
+      if (fs.existsSync(p)) return p;
+    }
   }
   return null;
 }
@@ -136,7 +165,11 @@ function registerClaude(remove: boolean): ClientResult {
   if (!cli && !fs.existsSync(claudeJson) && !fs.existsSync(path.join(os.homedir(), '.claude'))) return { client: 'Claude Code', status: 'not-installed' };
   const entry = { type: 'stdio', ...serverCommand(), env: {} };
   if (cli) {
-    const run = (args: string[]) => spawnSync(cli, args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    const isCmd = process.platform === 'win32' && cli.toLowerCase().endsWith('.cmd');
+    const run = (args: string[]) =>
+      isCmd
+        ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cli, ...args], { encoding: 'utf8', timeout: 30_000, windowsHide: true })
+        : spawnSync(cli, args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
     const had = run(['mcp', 'get', SERVER_NAME]).status === 0;
     if (remove) {
       if (!had) return { client: 'Claude Code', status: 'absent' };
@@ -177,10 +210,19 @@ export function registerClients(opts: { clients: string[]; remove?: boolean }): 
 
 /** Whether AppForge is in VS Code's (any edition) and Claude Code's user configuration. */
 export function registeredIn(): { vscode: boolean; claude: boolean } {
-  const has = (file: string) => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(`"${SERVER_NAME}"`);
+  const hasKey = (file: string, container: 'servers' | 'mcpServers') => {
+    if (!fs.existsSync(file)) return false;
+    try {
+      const doc = parseJsonc(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const map = doc[container];
+      return Boolean(map && typeof map === 'object' && SERVER_NAME in (map as Record<string, unknown>));
+    } catch {
+      return false;
+    }
+  };
   return {
-    vscode: vscodeUserDirs().some(({ dir }) => has(path.join(dir, 'mcp.json'))),
-    claude: has(path.join(os.homedir(), '.claude.json')),
+    vscode: vscodeUserDirs().some(({ dir }) => hasKey(path.join(dir, 'mcp.json'), 'servers')),
+    claude: hasKey(path.join(os.homedir(), '.claude.json'), 'mcpServers'),
   };
 }
 

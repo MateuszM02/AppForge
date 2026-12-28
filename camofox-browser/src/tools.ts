@@ -62,8 +62,30 @@ function snapshotResult(tabId: string, s: Snapshot, prefix = '', maxChars = Infi
 }
 
 /** Netscape cookies.txt (what browser "export cookies" extensions write) -> Playwright cookies. */
+const MAX_COOKIE_FILE_BYTES = 5 * 1024 * 1024;
+const BLOCKED_HOSTS = new Set(['169.254.169.254', 'metadata.google.internal', 'metadata.goog']);
+
+/** Only http(s) URLs, blocking cloud instance metadata hosts before starting the browser. */
+export function validateBrowserUrl(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error(`Invalid URL: "${raw}"`);
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`Only http:// and https:// URLs are allowed (got "${u.protocol}").`);
+  }
+  const host = u.hostname.toLowerCase();
+  if (BLOCKED_HOSTS.has(host)) {
+    throw new Error(`Refusing to open metadata host "${u.hostname}".`);
+  }
+  return u.toString();
+}
+
 export function parseNetscapeCookies(text: string, domainSuffix?: string) {
   const out: Array<{ name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Lax' }> = [];
+  const want = domainSuffix ? domainSuffix.replace(/^\./, '').toLowerCase() : null;
   for (let line of text.split(/\r?\n/)) {
     let httpOnly = false;
     if (line.startsWith('#HttpOnly_')) {
@@ -74,7 +96,10 @@ export function parseNetscapeCookies(text: string, domainSuffix?: string) {
     const f = line.split('\t');
     if (f.length < 7) continue;
     const [domain, , cpath, secure, expires, name, value] = f as [string, string, string, string, string, string, string];
-    if (domainSuffix && !domain.replace(/^\./, '').endsWith(domainSuffix.replace(/^\./, ''))) continue;
+    if (want) {
+      const d = domain.replace(/^\./, '').toLowerCase();
+      if (d !== want && !d.endsWith('.' + want)) continue;
+    }
     out.push({ name, value, domain, path: cpath || '/', expires: Number(expires) || -1, httpOnly, secure: secure.toUpperCase() === 'TRUE', sameSite: 'Lax' });
   }
   return out;
@@ -108,7 +133,8 @@ export function registerBrowserTools(ctx: ForgeContext): void {
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
     safe(async (a) => {
-      const tab = await cf().request<{ tabId: string }>('POST', '/tabs', { url: a.url, userId: uid(), sessionKey: a.session ?? 'default' });
+      const url = validateBrowserUrl(a.url);
+      const tab = await cf().request<{ tabId: string }>('POST', '/tabs', { url, userId: uid(), sessionKey: a.session ?? 'default' });
       return snapshotResult(tab.tabId, await snap(tab.tabId), '', ctx.config().browser.maxSnapshotChars);
     }),
   );
@@ -192,7 +218,7 @@ export function registerBrowserTools(ctx: ForgeContext): void {
       const tab = encodeURIComponent(a.tabId);
       if (a.history) await cf().request('POST', `/tabs/${tab}/${a.history}`, { userId: uid() });
       else if (a.macro) await cf().request('POST', `/tabs/${tab}/navigate`, { userId: uid(), macro: a.macro, query: a.query ?? '' });
-      else if (a.url) await cf().request('POST', `/tabs/${tab}/navigate`, { userId: uid(), url: a.url });
+      else if (a.url) await cf().request('POST', `/tabs/${tab}/navigate`, { userId: uid(), url: validateBrowserUrl(a.url) });
       else return fail('Give url, macro (+query) or history.');
       return snapshotResult(a.tabId, await snap(a.tabId), '', ctx.config().browser.maxSnapshotChars);
     }),
@@ -252,6 +278,10 @@ export function registerBrowserTools(ctx: ForgeContext): void {
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
     safe(async (a) => {
+      const st = fs.statSync(a.file);
+      if (st.size > MAX_COOKIE_FILE_BYTES) {
+        return fail(`Cookie file exceeds ${MAX_COOKIE_FILE_BYTES / (1024 * 1024)} MB limit.`);
+      }
       const cookies = parseNetscapeCookies(fs.readFileSync(a.file, 'utf8'), a.domain);
       if (!cookies.length) return fail('No cookies found in that file (for that domain).');
       await cf().request('POST', `/sessions/${encodeURIComponent(uid())}/cookies`, { cookies, sessionKey: a.session }, { auth: 'api' });

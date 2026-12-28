@@ -116,16 +116,18 @@ export class SkillBrowser {
     if (!loc) return { ...out, note: 'Files are not on GitHub; see the homepage.' };
     if (item.kind === 'skill') {
       const { sha, tree } = await this.treeAt(loc);
-      out.files = tree.filter((t) => t.type === 'blob' && t.path.startsWith(loc.path + '/')).map((t) => t.path.slice(loc.path.length + 1));
-      out.content = await ghRaw(loc.owner, loc.repo, sha, `${loc.path}/SKILL.md`);
+      const prefix = loc.path ? loc.path + '/' : '';
+      out.files = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix)).map((t) => t.path.slice(prefix.length));
+      out.content = await ghRaw(loc.owner, loc.repo, sha, `${prefix}SKILL.md`);
     } else if (item.kind === 'plugin') {
       const { sha, tree } = await this.treeAt(loc);
       const prefix = loc.path ? loc.path + '/' : '';
+      const escPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const inPlugin = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix));
       out.components = {
         skills: inPlugin.filter((t) => /\/SKILL\.md$/.test(t.path)).map((t) => t.path.slice(prefix.length).replace(/\/SKILL\.md$/, '')),
-        commands: inPlugin.filter((t) => new RegExp(`^${prefix}commands/[^/]+\\.md$`).test(t.path)).map((t) => path.posix.basename(t.path, '.md')),
-        agents: inPlugin.filter((t) => new RegExp(`^${prefix}agents/[^/]+\\.md$`).test(t.path)).map((t) => path.posix.basename(t.path, '.md')),
+        commands: inPlugin.filter((t) => new RegExp(`^${escPrefix}commands/[^/]+\\.md$`).test(t.path)).map((t) => path.posix.basename(t.path, '.md')),
+        agents: inPlugin.filter((t) => new RegExp(`^${escPrefix}agents/[^/]+\\.md$`).test(t.path)).map((t) => path.posix.basename(t.path, '.md')),
         mcp: inPlugin.some((t) => t.path === `${prefix}.mcp.json`) ? JSON.parse((await ghRaw(loc.owner, loc.repo, sha, `${prefix}.mcp.json`)) ?? '{}') : null,
         hooks: inPlugin.some((t) => t.path.startsWith(`${prefix}hooks/`)),
       };
@@ -154,11 +156,12 @@ export class SkillBrowser {
     if (item.kind === 'plugin') return this.installPlugin(item, opts);
     if (item.kind === 'mcp') {
       const def = item.extra.server;
+      const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
       return {
         installed: false,
         note: 'MCP servers are added to the client configuration, which AppForge does not change on its own. Ask the user, then add it:',
-        vscode: `code --add-mcp '${JSON.stringify({ name: item.name, ...(def as object) })}'`,
-        claude: `claude mcp add-json ${item.name} '${JSON.stringify(def)}'`,
+        vscode: `code --add-mcp ${shQuote(JSON.stringify({ name: item.name, ...(def as object) }))}`,
+        claude: `claude mcp add-json ${shQuote(item.name)} ${shQuote(JSON.stringify(def))}`,
         config: def,
       };
     }
@@ -180,7 +183,8 @@ export class SkillBrowser {
   ): Promise<Record<string, unknown>> {
     const loc = item.location!;
     const { sha, tree } = await this.treeAt(loc);
-    const skillMd = await ghRaw(loc.owner, loc.repo, sha, `${loc.path}/SKILL.md`);
+    const prefix = loc.path ? loc.path + '/' : '';
+    const skillMd = await ghRaw(loc.owner, loc.repo, sha, `${prefix}SKILL.md`);
     if (!skillMd) throw new Error(`SKILL.md not found for ${item.id}`);
     const check = lint(skillMd);
     // Code blocks alone count as "executes scripts" for skillmd; that is reported, but only installs from untrusted
@@ -199,14 +203,20 @@ export class SkillBrowser {
     if (fs.existsSync(dest) && !opts.overwrite) {
       return { installed: false, reason: `${dest} already exists; call again with overwrite=true to replace it.` };
     }
-    const files = tree.filter((t) => t.type === 'blob' && t.path.startsWith(loc.path + '/'));
+    const files = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix));
     if (files.length > 300) throw new Error(`${item.name} has ${files.length} files; refusing to install that many.`);
     const tmp = `${dest}.appforge-tmp`;
+    const resolvedTmp = path.resolve(tmp) + path.sep;
     fs.rmSync(tmp, { recursive: true, force: true });
+    let executableFiles = 0;
     for (const f of files) {
-      const rel = f.path.slice(loc.path.length + 1);
-      const target = path.join(tmp, ...rel.split('/'));
-      if (!target.startsWith(tmp)) continue;
+      const rel = f.path.slice(prefix.length);
+      if (!rel || rel.includes('\\') || rel.includes('\0')) continue;
+      const segs = rel.split('/');
+      if (segs.some((s) => !s || s === '.' || s === '..')) continue;
+      const target = path.resolve(tmp, ...segs);
+      if (!target.startsWith(resolvedTmp)) continue;
+      if (/^(scripts|hooks)\/|\.mcp\.json$/i.test(rel) || /\.(sh|ps1|py|js|mjs|cjs|bat|cmd|exe)$/i.test(rel)) executableFiles++;
       const buf = await ghRawBuffer(loc.owner, loc.repo, sha, f.path);
       if (!buf) continue;
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -221,6 +231,7 @@ export class SkillBrowser {
       name: item.name,
       path: dest,
       files: files.length,
+      ...(executableFiles > 0 ? { hasScripts: true, warning: `Contains ${executableFiles} script/hook/config file(s) that were not executed or fully scanned.` } : {}),
       lint: { score: check.score, problems: check.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message) },
       securityFlags: check.security.flags,
       license: item.license,

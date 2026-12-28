@@ -10,6 +10,7 @@ export interface RankCandidate {
   stars: number;
   forks: number;
   pushedAt: string | null;
+  license?: string | null;
 }
 
 export interface RankSettings {
@@ -26,6 +27,8 @@ export interface RankSettings {
   /** The user asked for small / little-known projects: no popularity prior. */
   includeSmallProjects?: boolean;
   pushedWithinDays?: number | null;
+  /** Allowed SPDX license IDs; applied before slicing to finalists so matching repos aren't crowded out. */
+  license?: string[];
 }
 
 export interface RankDeps {
@@ -90,15 +93,19 @@ export async function rankCandidates<C extends RankCandidate>(need: string, cand
   const ce = await deps.rerank(need, docs);
   const [lo, hi] = [Math.min(...ce), Math.max(...ce)];
   const scaled = (x: number) => (s.rerankScale === 'minmax' && hi > lo ? (x - lo) / (hi - lo) : x);
-  const ranked = shortlist
+  const allowedLicenses = s.license?.length ? new Set(s.license.map((l) => l.trim().toLowerCase())) : null;
+  const rankedAll = shortlist
     .map((x, i) => ({ candidate: x.c, similarity: x.sim, rerankScore: ce[i] ?? 0 }))
     .filter((r) => r.rerankScore >= s.minRerankScore)
     // Weights fitted on cached Qwen3-Reranker scores of tests/search-gold.json: the reranker alone scored nDCG 0.20,
     // as it rates small keyword-perfect repos near 1, so prominence carries most of the score (0.15 / 0.5 scored 0.60
     // with the 4B and 0.56 with the 0.6B, against 0.53 and 0.46 with ms-marco's 0.35 / 0.5).
     .map((r) => ({ ...r, score: s.rerankWeight * scaled(r.rerankScore) + 0.5 * prominence(r.candidate.stars, small) + 0.1 * credibility(r.candidate.stars, r.candidate.forks, small) + 0.05 * recency(r.candidate.pushedAt, s.pushedWithinDays) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, s.finalists);
+    .sort((a, b) => b.score - a.score);
+  const licenseFiltered = allowedLicenses
+    ? rankedAll.filter((r) => allowedLicenses.has((r.candidate.license ?? '').toLowerCase()))
+    : rankedAll;
+  const ranked = licenseFiltered.slice(0, s.finalists);
   const stats: RankStats = {
     pool: candidates.length,
     belowSimilarity: candidates.length - passed.length,

@@ -92,6 +92,10 @@ async function main(argv: string[]): Promise<number> {
 }
 
 async function setup(what: string, profileArg?: string): Promise<number> {
+  if (what !== 'browser' && what !== 'models' && what !== 'all') {
+    console.error(`Unknown setup target "${what}": use browser, models or all.`);
+    return 2;
+  }
   let code = 0;
   if (what === 'browser' || what === 'all') {
     const { camoufoxInstalled, fetchCamoufox } = await import('../../camofox-browser/src/manager.js');
@@ -156,7 +160,12 @@ async function chooseProfile(arg?: string): Promise<import('./models.js').Profil
     return given;
   }
   const current = loadConfig().repos.modelProfile;
-  if (!process.stdin.isTTY) return m.isProfile(current) ? current : 'best';
+  const nonInteractive =
+    !process.stdin.isTTY ||
+    process.env.APPFORGE_AUTO_INSTALL === '1' ||
+    process.env.CI === 'true' ||
+    process.env.CI === '1';
+  if (nonInteractive) return m.isProfile(current) ? current : 'best';
   const gpu = await detectGpu();
   const probe = m.probeMs();
   console.log(`\nrepo_search ranks results with two local models. Choose a profile (${m.cpuSummary()}, ${gpu ? `GPU: ${gpu}` : 'no GPU found, so the models run on the CPU'}):\n`);
@@ -200,7 +209,12 @@ async function offerCleanup(profile: import('./models.js').ProfileName): Promise
     return st.isDirectory() ? fs.readdirSync(p).reduce((sum, f) => sum + size(path.join(p, f)), 0) : st.size;
   };
   const gb = unused.reduce((sum, p) => sum + size(p), 0) / 1e9;
-  if (!process.stdin.isTTY) {
+  const nonInteractive =
+    !process.stdin.isTTY ||
+    process.env.APPFORGE_AUTO_INSTALL === '1' ||
+    process.env.CI === 'true' ||
+    process.env.CI === '1';
+  if (nonInteractive) {
     console.log(`${gb.toFixed(1)} GB of models from other profiles stay in ${paths.models} (run \`appforge setup models\` in a terminal to remove them).`);
     return;
   }

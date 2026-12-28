@@ -1,6 +1,6 @@
 {
   "name": "appforge",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "One local MCP server that helps any AI agent find, create and improve apps: stealth browser, semantic GitHub repo search, Anthropic skills and plugins, and a local memory.",
   "license": "MIT",
   "author": "MateuszM02",
@@ -46,6 +46,14 @@
     "@types/node": "^24.0.0",
     "esbuild": "^0.28.0",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "tar": "^8.2.3",
+    "minimatch": "^11.0.28",
+    "sharp": "^0.35.6",
+    "camoufox-js": {
+      "glob": "^15.0.17"
+    }
   },
   "allowScripts": {
     "esbuild": true,

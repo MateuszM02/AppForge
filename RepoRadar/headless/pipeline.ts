@@ -58,12 +58,22 @@ const setJob = (id: string, data: { status?: string; stage?: string; progress?: 
 // The fetch talks to GitHub directly: upstream's octokit throttles every GraphQL call to one at a time, a second apart
 // (and /search/ calls to one per 2 s), which turned 30 parallel page requests into a 40-second queue.
 const api = async (method: string, route: string, body?: unknown) => {
+  const token = process.env.GITHUB_TOKEN?.trim();
+  const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'user-agent': 'AppForge' };
+  if (token) headers.authorization = `Bearer ${token}`;
   const r = await fetch(`https://api.github.com${route}`, {
     method,
-    headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'AppForge' },
+    headers,
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000),
   });
-  const j = (await r.json()) as { data?: unknown; errors?: { message: string }[]; message?: string };
+  const text = await r.text();
+  let j: { data?: unknown; errors?: { message: string }[]; message?: string };
+  try {
+    j = text ? (JSON.parse(text) as { data?: unknown; errors?: { message: string }[]; message?: string }) : {};
+  } catch {
+    throw new Error(`GitHub ${r.status}: non-JSON response (${text.slice(0, 120)})`);
+  }
   if (!r.ok || j.errors) throw new Error(`GitHub ${r.status}: ${j.errors?.[0]?.message ?? j.message ?? r.statusText}`);
   return j;
 };

@@ -9,23 +9,39 @@
 #
 # What it does (no sudo needed):
 #   1. Gets AppForge: uses the folder this script is in, else clones / downloads it to ~/.local/share/appforge/app
-#      (macOS: ~/Library/Application Support/AppForge/app).
+#      (macOS: ~/Library/Application Support/AppForge/app), or $APPFORGE_HOME/app.
 #   2. Puts a private Node.js 24 LTS next to it (checked against nodejs.org's SHA-256 list); your own Node is not touched.
 #   3. Installs the dependencies and builds AppForge (only when the version changed).
 #   4. Downloads the Camoufox browser (~300 MB) and the repo-search models: asks for a profile, small / balanced /
 #      best (about 0.2 / 1.2 / 2.6 GB), showing the estimated search time here; Enter = best.
-#   5. Adds the `appforge` command (~/.local/bin) and registers AppForge in VS Code and Claude Code.
+#   5. Adds the `appforge` command (~/.local/bin), installs shell completions, and registers AppForge in VS Code and Claude Code.
 #   6. Offers to log in to GitHub with the GitHub CLI if it is installed (needed for repo_search).
 # Safe to re-run to update. uninstall.sh removes it all again.
 #
-# Environment variables: APPFORGE_MINIMAL=1, APPFORGE_MODELS=small|balanced|best, APPFORGE_AUTO_INSTALL=1,
-# APPFORGE_NO_EXTRAS=1, APPFORGE_NO_REGISTER=1, APPFORGE_DIR, APPFORGE_REF (same meaning as in install.ps1).
+# Environment variables: APPFORGE_HOME, APPFORGE_MINIMAL=1, APPFORGE_MODELS=small|balanced|best,
+# APPFORGE_AUTO_INSTALL=1, APPFORGE_NO_EXTRAS=1, APPFORGE_NO_REGISTER=1, APPFORGE_DIR, APPFORGE_REF.
 
 set -eu
 
+# Include Homebrew paths on macOS so non-login subshells still find git, gh, and brew.
+if [ "$(uname -s)" = "Darwin" ]; then
+  for d in /opt/homebrew/bin /usr/local/bin; do
+    if [ -d "$d" ]; then
+      case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+    fi
+  done
+  export PATH
+fi
+
 REPO="MateuszM02/AppForge"
 REF="${APPFORGE_REF:-main}"
-if [ "$(uname -s)" = "Darwin" ]; then BASE="$HOME/Library/Application Support/AppForge"; else BASE="${XDG_DATA_HOME:-$HOME/.local/share}/appforge"; fi
+if [ -n "${APPFORGE_HOME:-}" ]; then
+  BASE="$APPFORGE_HOME"
+elif [ "$(uname -s)" = "Darwin" ]; then
+  BASE="$HOME/Library/Application Support/AppForge"
+else
+  BASE="${XDG_DATA_HOME:-$HOME/.local/share}/appforge"
+fi
 NODE_DIR="$BASE/node"
 TOOL_BIN="$HOME/.local/bin"
 
@@ -54,22 +70,38 @@ get_app_dir() {
   if [ -d "$APP_DIR/.git" ]; then
     echo "Updating AppForge in $APP_DIR (git pull)..." >&2
     git -C "$APP_DIR" pull --ff-only >&2 || {
-      # The history was rewritten once (2026-11-29), so pull can't fast-forward: a clean copy moves to the new one.
+      # If history was rewritten, move a clean copy to the remote branch; refuse dirty trees.
       [ -z "$(git -C "$APP_DIR" status --porcelain)" ] || { echo "git pull failed in $APP_DIR (it has local changes: commit or remove them)" >&2; exit 1; }
       { git -C "$APP_DIR" fetch --depth 1 origin "$REF" && git -C "$APP_DIR" checkout -q -B "$REF" FETCH_HEAD; } >&2 \
         || { echo "git pull failed in $APP_DIR" >&2; exit 1; }
     }
   elif has git; then
-    rm -rf "$APP_DIR"
     echo "Downloading AppForge to $APP_DIR (git clone)..." >&2
-    git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$APP_DIR" >&2
+    tmp_clone="$(dirname "$APP_DIR")/.appforge-clone-$$"
+    mkdir -p "$(dirname "$APP_DIR")"
+    rm -rf "$tmp_clone"
+    git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$tmp_clone" >&2
+    rm -rf "$APP_DIR"
+    mv "$tmp_clone" "$APP_DIR"
   else
     echo "Downloading AppForge to $APP_DIR..." >&2
-    tmp=$(mktemp -d)
-    curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$REF" | tar -xz -C "$tmp"
-    rm -rf "$APP_DIR"
     mkdir -p "$(dirname "$APP_DIR")"
-    mv "$tmp"/* "$APP_DIR"
+    tmp=$(mktemp -d "$(dirname "$APP_DIR")/.appforge-dl-XXXXXX")
+    archive="$tmp/appforge.tar.gz"
+    stage="$tmp/src"
+    mkdir -p "$stage"
+    if ! curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$REF" -o "$archive"; then
+      rm -rf "$tmp"
+      echo "Failed to download AppForge archive" >&2
+      exit 1
+    fi
+    if ! tar -xzf "$archive" --strip-components=1 -C "$stage"; then
+      rm -rf "$tmp"
+      echo "Failed to extract AppForge archive" >&2
+      exit 1
+    fi
+    rm -rf "$APP_DIR"
+    mv "$stage" "$APP_DIR"
     rm -rf "$tmp"
   fi
 }
@@ -85,14 +117,14 @@ install_node() {
   version=$(curl -fsSL https://nodejs.org/dist/index.json | tr '{' '\n' | grep '"version":"v24\.' | grep -v '"lts":false' | head -1 | sed 's/.*"version":"\(v[^"]*\)".*/\1/')
   [ -n "$version" ] || { echo "Could not find a Node.js 24 LTS release"; exit 1; }
   name="node-$version-$os-$arch"
-  tmp=$(mktemp -d)
+  mkdir -p "$BASE"
+  tmp=$(mktemp -d "$BASE/.node-dl-XXXXXX")
   curl -fsSL "https://nodejs.org/dist/$version/$name.tar.gz" -o "$tmp/$name.tar.gz"
   expected=$(curl -fsSL "https://nodejs.org/dist/$version/SHASUMS256.txt" | grep " $name.tar.gz\$" | cut -d' ' -f1)
   actual=$(sha256 "$tmp/$name.tar.gz")
   [ -n "$expected" ] && [ "$expected" = "$actual" ] || { rm -rf "$tmp"; echo "Node.js download is corrupt (SHA-256 mismatch)"; exit 1; }
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
   rm -rf "$NODE_DIR"
-  mkdir -p "$BASE"
   mv "$tmp/$name" "$NODE_DIR"
   rm -rf "$tmp"
   echo "Node.js $version installed in $NODE_DIR"
@@ -111,6 +143,15 @@ build_appforge() {
   (cd "$APP_DIR" && PATH="$NODE_DIR/bin:$PATH" CAMOFOX_SKIP_DOWNLOAD=1 npm ci --no-audit --no-fund --loglevel=error && PATH="$NODE_DIR/bin:$PATH" npm run build --silent)
 }
 
+add_managed_block() {
+  rc="$1"
+  marker="$2"
+  body="$3"
+  [ -f "$rc" ] || touch "$rc"
+  grep -q "# >>> $marker >>>" "$rc" 2>/dev/null && return 0
+  printf '\n# >>> %s >>>\n%s\n# <<< %s <<<\n' "$marker" "$body" "$marker" >> "$rc"
+}
+
 install_shim() {
   mkdir -p "$TOOL_BIN"
   cat > "$TOOL_BIN/appforge" <<EOF
@@ -118,17 +159,46 @@ install_shim() {
 exec "$NODE_DIR/bin/node" "$APP_DIR/dist/server/src/cli.js" "\$@"
 EOF
   chmod +x "$TOOL_BIN/appforge"
+
+  path_added=0
   case ":$PATH:" in
     *":$TOOL_BIN:"*) ;;
     *)
-      for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
-        if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ]; then
-          grep -q 'appforge: ~/.local/bin' "$rc" 2>/dev/null || printf '\nexport PATH="$HOME/.local/bin:$PATH"  # appforge: ~/.local/bin\n' >> "$rc"
+      if [ "$(uname -s)" = "Darwin" ]; then
+        targets="$HOME/.zshrc $HOME/.zprofile $HOME/.profile"
+      else
+        targets="$HOME/.profile $HOME/.bashrc"
+        [ -f "$HOME/.zshrc" ] && targets="$targets $HOME/.zshrc"
+      fi
+      for rc in $targets; do
+        if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || { [ "$(uname -s)" = "Darwin" ] && [ "$rc" = "$HOME/.zshrc" ]; }; then
+          add_managed_block "$rc" "appforge:path" 'export PATH="$HOME/.local/bin:$PATH"'
+          path_added=1
         fi
       done
-      echo "Added ~/.local/bin to your PATH (new terminals will find 'appforge')."
+      if [ "$path_added" = "1" ]; then
+        echo "Added ~/.local/bin to your PATH (new terminals will find 'appforge')."
+      fi
       ;;
   esac
+
+  # Install shell completions when shipped in the repo.
+  if [ -d "$APP_DIR/completions" ]; then
+    comp_dir="$BASE/completions"
+    mkdir -p "$comp_dir"
+    if [ -f "$APP_DIR/completions/_appforge" ]; then
+      cp "$APP_DIR/completions/_appforge" "$comp_dir/_appforge"
+      if [ -f "$HOME/.zshrc" ] || [ "$(uname -s)" = "Darwin" ]; then
+        add_managed_block "$HOME/.zshrc" "appforge:completion" "fpath=(\"$comp_dir\" \$fpath)"
+      fi
+    fi
+    if [ -f "$APP_DIR/completions/appforge.bash" ]; then
+      cp "$APP_DIR/completions/appforge.bash" "$comp_dir/appforge.bash"
+      if [ -f "$HOME/.bashrc" ]; then
+        add_managed_block "$HOME/.bashrc" "appforge:completion" "[ -r \"$comp_dir/appforge.bash\" ] && . \"$comp_dir/appforge.bash\""
+      fi
+    fi
+  fi
 }
 
 extras() {
@@ -161,8 +231,7 @@ NODE="$NODE_DIR/bin/node"
 if [ "${APPFORGE_MINIMAL:-}" != "1" ]; then
   failed=0
   "$NODE" "$CLI" setup browser || failed=1
-  # The model-profile chooser asks a question; with curl | sh, stdin is the script, so it reads the terminal instead.
-  if (exec < /dev/tty) 2>/dev/null; then
+  if [ "${APPFORGE_AUTO_INSTALL:-}" != "1" ] && (exec < /dev/tty) 2>/dev/null; then
     "$NODE" "$CLI" setup models < /dev/tty || failed=1
   else
     "$NODE" "$CLI" setup models || failed=1
@@ -175,7 +244,7 @@ if [ "${APPFORGE_NO_REGISTER:-}" != "1" ]; then
   "$NODE" "$CLI" register all || true
 fi
 echo ""
-"$NODE" "$CLI" doctor || true
+"$NODE" "$CLI" doctor --fix || true
 echo ""
 echo "Done. Open VS Code (or Claude Code), start a chat in agent mode and ask, e.g.:"
 echo "  'Use AppForge to find an open-source habit tracker I can extend.'"

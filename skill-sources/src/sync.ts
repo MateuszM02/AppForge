@@ -179,8 +179,15 @@ export function pluginLocation(src: SkillSourceConfig, sha: string, p: Marketpla
   const s = p.source;
   if (typeof s === 'string') return { owner: src.owner, repo: src.repo, ref: sha, path: s.replace(/^\.\/?/, '').replace(/\/$/, '') };
   const url = s.url ?? (s.repo ? `https://github.com/${s.repo}` : null);
-  if (!url || !/github\.com/i.test(url)) return null;
-  const { owner, repo } = parseRepo(url.replace(/^.*github\.com[/:]/i, ''));
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return null;
+  const { owner, repo } = parseRepo(parsed.pathname.replace(/^\/+/, ''));
   return { owner, repo, ref: s.sha ?? s.ref ?? 'HEAD', path: (s.path ?? '').replace(/^\.\/?/, '').replace(/\/$/, '') };
 }
 

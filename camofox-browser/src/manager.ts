@@ -51,6 +51,7 @@ export class CamofoxManager {
   private baseUrl = '';
   private accessKey = crypto.randomBytes(24).toString('hex');
   private apiKey = crypto.randomBytes(24).toString('hex');
+  private adminKey = crypto.randomBytes(24).toString('hex');
   private starting: Promise<void> | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   readonly userId = 'appforge';
@@ -74,6 +75,7 @@ export class CamofoxManager {
       CAMOFOX_BIND_HOST: '127.0.0.1',
       CAMOFOX_ACCESS_KEY: this.accessKey,
       CAMOFOX_API_KEY: this.apiKey,
+      CAMOFOX_ADMIN_KEY: this.adminKey,
       CAMOFOX_CRASH_REPORT_ENABLED: 'false',
       PROMETHEUS_ENABLED: 'false',
       CAMOFOX_PROFILE_DIR: path.join(paths.browser, 'profiles'),
@@ -139,36 +141,48 @@ export class CamofoxManager {
     await this.ensure();
     this.touch();
     const key = opts.auth === 'api' ? this.apiKey : this.accessKey;
-    const res = await fetch(`${this.baseUrl}${p}`, {
-      method,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (opts.raw) {
-      if (!res.ok) throw new BrowserError(`${res.status}: ${await res.text()}`);
-      return res as unknown as T;
-    }
-    const text = await res.text();
-    let data: unknown;
     try {
-      data = JSON.parse(text);
-    } catch {
-      data = { text };
+      const res = await fetch(`${this.baseUrl}${p}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (opts.raw) {
+        if (!res.ok) throw new BrowserError(`${res.status}: ${await res.text()}`);
+        return res as unknown as T;
+      }
+      const text = await res.text();
+      let data: unknown;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { text };
+      }
+      if (!res.ok) {
+        const msg = (data as { error?: string }).error ?? text;
+        throw new BrowserError(`Browser ${res.status}: ${msg}`);
+      }
+      return data as T;
+    } finally {
+      this.touch();
     }
-    if (!res.ok) {
-      const msg = (data as { error?: string }).error ?? text;
-      throw new BrowserError(`Browser ${res.status}: ${msg}`);
-    }
-    return data as T;
   }
 
   /** Stops the browser and its server (they start again on the next call). */
   async stop(): Promise<void> {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     const child = this.child;
     if (!child) return;
     try {
-      await fetch(`${this.baseUrl}/stop`, { method: 'POST', headers: { Authorization: `Bearer ${this.accessKey}` }, signal: AbortSignal.timeout(5000) });
+      await fetch(`${this.baseUrl}/stop`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.accessKey}`, 'x-admin-key': this.adminKey },
+        signal: AbortSignal.timeout(5000),
+      });
     } catch {
       // already down
     }

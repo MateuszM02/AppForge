@@ -82,11 +82,69 @@ function cacheDb(): DatabaseSync {
   fs.mkdirSync(paths.cache, { recursive: true });
   db = new DatabaseSync(path.join(paths.cache, 'github.db'));
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS http (url TEXT PRIMARY KEY, etag TEXT, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS raw (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
   `);
   return db;
+}
+
+export function closeGithubCache(): void {
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // ignore close errors during shutdown
+  }
+  db = null;
+}
+
+const VALID_GH_SEGMENT = /^[A-Za-z0-9._-]+$/;
+const MAX_RAW_TEXT_BYTES = 10 * 1024 * 1024;
+const MAX_RAW_BUF_BYTES = 25 * 1024 * 1024;
+const MAX_TARBALL_GZ_BYTES = 50 * 1024 * 1024;
+const MAX_TARBALL_OUT_BYTES = 200 * 1024 * 1024;
+
+function assertRepoPart(value: string, label: string): string {
+  if (!value || value === '.' || value === '..' || !VALID_GH_SEGMENT.test(value)) {
+    throw new Error(`Invalid GitHub ${label}: "${value}"`);
+  }
+  return value;
+}
+
+function assertSafeRef(ref: string): string {
+  if (!ref || ref.includes('..') || /[\s?#\\\0]/.test(ref)) {
+    throw new Error(`Invalid GitHub ref: "${ref}"`);
+  }
+  return ref;
+}
+
+function validateRawPath(filePath: string): string[] {
+  if (!filePath || /[?#\\\0]/.test(filePath)) throw new Error(`Invalid GitHub file path: "${filePath}"`);
+  const segs = filePath.split('/');
+  if (segs.some((s) => !s || s === '.' || s === '..')) throw new Error(`Invalid GitHub file path: "${filePath}"`);
+  return segs;
+}
+
+async function readBoundedBuffer(res: Response, maxBytes: number, label: string): Promise<Buffer> {
+  const len = Number(res.headers.get('content-length') ?? '0');
+  if (len > maxBytes) throw new GitHubError(`${label} exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`, 413);
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new GitHubError(`${label} exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`, 413);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function apiHeaders(): Record<string, string> {
@@ -127,6 +185,10 @@ function rateLimitMessage(): string {
  */
 export async function ghApi<T = unknown>(pathOrUrl: string, opts: { maxAgeSec?: number } = {}): Promise<T> {
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `https://api.github.com${pathOrUrl}`;
+  const parsed = new URL(url);
+  if (parsed.origin !== 'https://api.github.com') {
+    throw new Error(`Refusing to send GitHub API request to unexpected origin: ${parsed.origin}`);
+  }
   const row = cacheDb().prepare('SELECT etag, body, fetched_at FROM http WHERE url = ?').get(url) as
     | { etag: string | null; body: string; fetched_at: number }
     | undefined;
@@ -166,13 +228,17 @@ export async function ghApi<T = unknown>(pathOrUrl: string, opts: { maxAgeSec?: 
 
 /** GET one file from raw.githubusercontent.com; null when it does not exist. */
 async function rawRequest(owner: string, repo: string, ref: string, filePath: string, timeoutMs: number): Promise<Response | null> {
-  const url = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath.split('/').map(encodeURIComponent).join('/')}`;
+  const safeOwner = assertRepoPart(owner, 'owner');
+  const safeRepo = assertRepoPart(repo, 'repo');
+  const safeRef = assertSafeRef(ref);
+  const segs = validateRawPath(filePath);
+  const url = `https://raw.githubusercontent.com/${safeOwner}/${safeRepo}/${safeRef.split('/').map(encodeURIComponent).join('/')}/${segs.map(encodeURIComponent).join('/')}`;
   const headers: Record<string, string> = { 'User-Agent': UA };
   const t = githubToken();
   if (t) headers.Authorization = `Bearer ${t}`;
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (res.status === 404) return null;
-  if (!res.ok) throw new GitHubError(`raw.githubusercontent.com ${res.status} for ${owner}/${repo}/${filePath}`, res.status);
+  if (!res.ok) throw new GitHubError(`raw.githubusercontent.com ${res.status} for ${safeOwner}/${safeRepo}/${filePath}`, res.status);
   return res;
 }
 
@@ -189,7 +255,7 @@ export async function ghRaw(owner: string, repo: string, ref: string, filePath: 
   }
   const res = await rawRequest(owner, repo, ref, filePath, 30_000);
   if (!res) return null;
-  const body = await res.text();
+  const body = (await readBoundedBuffer(res, MAX_RAW_TEXT_BYTES, `${owner}/${repo}/${filePath}`)).toString('utf8');
   if (immutable) cacheDb().prepare('INSERT OR REPLACE INTO raw (key, body, fetched_at) VALUES (?, ?, ?)').run(key, body, Date.now());
   return body;
 }
@@ -197,7 +263,7 @@ export async function ghRaw(owner: string, repo: string, ref: string, filePath: 
 /** A file's bytes (for installing: skills can carry images and fonts). Not cached. */
 export async function ghRawBuffer(owner: string, repo: string, ref: string, filePath: string): Promise<Buffer | null> {
   const res = await rawRequest(owner, repo, ref, filePath, 60_000);
-  return res ? Buffer.from(await res.arrayBuffer()) : null;
+  return res ? readBoundedBuffer(res, MAX_RAW_BUF_BYTES, `${owner}/${repo}/${filePath}`) : null;
 }
 
 /** The commit SHA a branch (default: the repo's default branch) points at. Free when unchanged (ETag). */
@@ -264,9 +330,13 @@ export async function ghTree(owner: string, repo: string, sha: string): Promise<
  * skipped, never written anywhere.
  */
 export async function tarballTree(owner: string, repo: string, ref: string): Promise<TreeEntry[]> {
-  const res = await fetch(`https://codeload.github.com/${owner}/${repo}/tar.gz/${ref}`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(120_000) });
-  if (!res.ok) throw new GitHubError(`codeload ${res.status} for ${owner}/${repo}@${ref}`, res.status);
-  const tar = zlib.gunzipSync(Buffer.from(await res.arrayBuffer()));
+  const safeOwner = assertRepoPart(owner, 'owner');
+  const safeRepo = assertRepoPart(repo, 'repo');
+  const safeRef = assertSafeRef(ref);
+  const res = await fetch(`https://codeload.github.com/${safeOwner}/${safeRepo}/tar.gz/${safeRef}`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(120_000) });
+  if (!res.ok) throw new GitHubError(`codeload ${res.status} for ${safeOwner}/${safeRepo}@${safeRef}`, res.status);
+  const gz = await readBoundedBuffer(res, MAX_TARBALL_GZ_BYTES, `tarball ${safeOwner}/${safeRepo}`);
+  const tar = zlib.gunzipSync(gz, { maxOutputLength: MAX_TARBALL_OUT_BYTES });
   const out: TreeEntry[] = [];
   let longName: string | null = null;
   for (let off = 0; off + 512 <= tar.length; ) {
@@ -299,5 +369,5 @@ export function parseRepo(ref: string): { owner: string; repo: string } {
   const cleaned = ref.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/, '');
   const [owner, repo] = cleaned.split('/');
   if (!owner || !repo) throw new Error(`Expected "owner/name", got "${ref}"`);
-  return { owner, repo };
+  return { owner: assertRepoPart(owner, 'owner'), repo: assertRepoPart(repo, 'repo') };
 }

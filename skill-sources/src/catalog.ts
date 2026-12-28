@@ -42,6 +42,7 @@ export class Catalog {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS sources (key TEXT PRIMARY KEY, sha TEXT, synced_at INTEGER, items INTEGER, error TEXT);
       CREATE TABLE IF NOT EXISTS items (
@@ -91,9 +92,16 @@ export class Catalog {
   }
 
   removeSource(key: string): void {
-    this.db.prepare('DELETE FROM items_fts WHERE id IN (SELECT id FROM items WHERE source = ?)').run(key);
-    this.db.prepare('DELETE FROM items WHERE source = ?').run(key);
-    this.db.prepare('DELETE FROM sources WHERE key = ?').run(key);
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM items_fts WHERE id IN (SELECT id FROM items WHERE source = ?)').run(key);
+      this.db.prepare('DELETE FROM items WHERE source = ?').run(key);
+      this.db.prepare('DELETE FROM sources WHERE key = ?').run(key);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   private row(r: Record<string, unknown>): CatalogItem {

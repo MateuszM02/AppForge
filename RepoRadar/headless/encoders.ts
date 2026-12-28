@@ -123,27 +123,38 @@ function crossEncoder(spec: EncoderSpec) {
 
 let llama: Promise<any> | null = null;
 
+function idleMs(): number {
+  const raw = process.env.APPFORGE_MODEL_IDLE_MS;
+  if (raw === undefined || raw.trim() === '') return 600_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 600_000;
+}
+
 /** node-llama-cpp's engine for the GGUF rerankers: the GPU when it finds a usable one (Vulkan, CUDA, Metal), else the CPU. */
 function llamaRuntime(): Promise<any> {
   // Prebuilt binaries only (the package's install script is off); stdout belongs to the MCP transport.
-  llama ??= import('node-llama-cpp').then((lib) =>
-    lib.getLlama({
-      gpu: process.env.APPFORGE_GPU === 'off' ? false : 'auto',
-      build: 'never',
-      progressLogs: false,
-      logLevel: lib.LlamaLogLevel.warn,
-      logger: (level, message) => process.stderr.write(`[reranker] ${level}: ${message}
-`),
-    }),
-  );
+  if (!llama) {
+    llama = import('node-llama-cpp').then((lib) =>
+      lib.getLlama({
+        gpu: process.env.APPFORGE_GPU === 'off' ? false : 'auto',
+        build: 'never',
+        progressLogs: false,
+        logLevel: lib.LlamaLogLevel.warn,
+        logger: (level, message) => process.stderr.write(`[reranker] ${level}: ${message}\n`),
+      }),
+    );
+    llama.catch(() => {
+      llama = null;
+    });
+  }
   return llama;
 }
 
 /** GGUF rerankers by file. */
-const rankers = new Map<string, Promise<{ model: any; context: any; timer?: NodeJS.Timeout }>>();
+const rankers = new Map<string, Promise<{ model: any; context: any; timer?: NodeJS.Timeout; gen?: number }>>();
 
 /** A GGUF reranker and its ranking context, loaded once per file and unloaded after APPFORGE_MODEL_IDLE_MS idle. */
-function ggufRanker(file: string): Promise<{ model: any; context: any; timer?: NodeJS.Timeout }> {
+function ggufRanker(file: string): Promise<{ model: any; context: any; timer?: NodeJS.Timeout; gen?: number }> {
   let p = rankers.get(file);
   if (!p) {
     p = llamaRuntime().then(async (engine) => {
@@ -187,7 +198,7 @@ async function rankSharedPrefix(context: any, query: string, docs: string[]): Pr
 }
 
 /** Chat-LLM rerankers (zerank: system = query, user = document) keep a plain context, loaded once per file. */
-const chatRankers = new Map<string, Promise<{ model: any; context: any; seq: any; timer?: NodeJS.Timeout }>>();
+const chatRankers = new Map<string, Promise<{ model: any; context: any; seq: any; timer?: NodeJS.Timeout; gen?: number }>>();
 
 /**
  * zerank's scoring: sigmoid(logit of "Yes" / 5) where the assistant's answer would start. The system message (the
@@ -229,10 +240,17 @@ ${r.model.detokenize(r.model.tokenize(query).slice(0, RERANK_QUERY_TOKENS))}<|im
       }
       return out;
     } finally {
-      r.timer = setTimeout(() => {
-        chatRankers.delete(file);
-        void r.context.dispose().then(() => r.model.dispose()).catch(() => undefined);
-      }, Number(process.env.APPFORGE_MODEL_IDLE_MS) || 600_000).unref();
+      const wait = idleMs();
+      if (wait > 0) {
+        const gen = (r.gen = (r.gen ?? 0) + 1);
+        r.timer = setTimeout(() => {
+          void serial(async () => {
+            if (r.gen !== gen) return;
+            chatRankers.delete(file);
+            await r.context.dispose().then(() => r.model.dispose()).catch(() => undefined);
+          });
+        }, wait).unref();
+      }
     }
   });
 }
@@ -256,10 +274,17 @@ async function ggufRank(file: string, query: string, docs: string[]): Promise<nu
       }
       return await r.context.rankAll(q, d);
     } finally {
-      r.timer = setTimeout(() => {
-        rankers.delete(file);
-        void r.context.dispose().then(() => r.model.dispose()).catch(() => undefined);
-      }, Number(process.env.APPFORGE_MODEL_IDLE_MS) || 600_000).unref();
+      const wait = idleMs();
+      if (wait > 0) {
+        const gen = (r.gen = (r.gen ?? 0) + 1);
+        r.timer = setTimeout(() => {
+          void serial(async () => {
+            if (r.gen !== gen) return;
+            rankers.delete(file);
+            await r.context.dispose().then(() => r.model.dispose()).catch(() => undefined);
+          });
+        }, wait).unref();
+      }
     }
   });
 }

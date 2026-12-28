@@ -45,6 +45,7 @@ function open(): DatabaseSync {
   if (db) return db;
   db = new DatabaseSync(dbFile());
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS docs (model TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (model, id));
   `);
@@ -140,9 +141,12 @@ class Model {
     return rows.sort((a, b) => {
       for (const o of keys) {
         const [k, dir] = Object.entries(o)[0]!;
-        const x = norm(a[k]) as number;
-        const y = norm(b[k]) as number;
-        if (x !== y) return (x < y ? -1 : 1) * (dir === 'desc' ? -1 : 1);
+        const x = norm(a[k]);
+        const y = norm(b[k]);
+        if (x === y) continue;
+        if (x === undefined || x === null) return 1;
+        if (y === undefined || y === null) return -1;
+        return ((x as number | string) < (y as number | string) ? -1 : 1) * (dir === 'desc' ? -1 : 1);
       }
       return 0;
     });
@@ -236,7 +240,15 @@ export class PrismaClient {
   async $queryRaw(): Promise<unknown[]> {
     return [];
   }
-  async $disconnect(): Promise<void> {}
+  async $disconnect(): Promise<void> {
+    if (!db) return;
+    try {
+      db.close();
+    } catch {
+      // ignore close errors during shutdown
+    }
+    db = null;
+  }
   async $connect(): Promise<void> {}
 }
 

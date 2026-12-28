@@ -35,7 +35,13 @@ function readRemote(repoDir: string): string | null {
     if (fs.statSync(gitDir).isFile()) {
       // worktree / submodule: ".git" is a file "gitdir: <path>"
       const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(gitDir, 'utf8'));
-      if (m) gitDir = path.resolve(repoDir, m[1]!.trim(), '..', '..');
+      if (m) {
+        const resolved = path.resolve(repoDir, m[1]!.trim());
+        const commondirFile = path.join(resolved, 'commondir');
+        if (fs.existsSync(path.join(resolved, 'config'))) gitDir = resolved;
+        else if (fs.existsSync(commondirFile)) gitDir = path.resolve(resolved, fs.readFileSync(commondirFile, 'utf8').trim());
+        else gitDir = path.resolve(resolved, '..', '..');
+      }
     }
     const cfg = fs.readFileSync(path.join(gitDir, 'config'), 'utf8');
     const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(cfg);

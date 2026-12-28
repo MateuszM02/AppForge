@@ -7,20 +7,21 @@
 #   powershell -ExecutionPolicy Bypass -File AppForge\install.ps1
 #
 # What it does (nothing needs administrator rights):
-#   1. Gets AppForge: uses the folder this script is in, else clones / downloads it to %LOCALAPPDATA%\AppForge\app.
+#   1. Gets AppForge: uses the folder this script is in, else clones / downloads it to %LOCALAPPDATA%\AppForge\app (or $env:APPFORGE_HOME\app).
 #   2. Puts a private Node.js 24 LTS in %LOCALAPPDATA%\AppForge\node (checked against nodejs.org's SHA-256 list);
 #      your own Node, if any, is not touched.
 #   3. Installs the dependencies and builds AppForge (only when the version changed).
 #   4. Downloads the Camoufox browser (~300 MB) and the repo-search models: asks for a profile, small / balanced /
 #      best (about 0.2 / 1.2 / 2.6 GB), showing the estimated search time here; Enter = best.
-#   5. Adds the `appforge` command (%USERPROFILE%\.local\bin) and registers AppForge in VS Code and Claude Code.
+#   5. Adds the `appforge` command (%USERPROFILE%\.local\bin), installs PowerShell completions, and registers AppForge in VS Code and Claude Code.
 #   6. Offers to install the GitHub CLI and log in (needed for repo_search).
 # Safe to re-run to update. uninstall.ps1 removes it all again.
 #
 # Environment variables:
+#   APPFORGE_HOME            override the base data/install directory
 #   APPFORGE_MINIMAL=1       skip step 4 (downloads happen on first use or with `appforge setup`)
 #   APPFORGE_MODELS=<name>   model profile for step 4 without asking: small, balanced or best
-#   APPFORGE_AUTO_INSTALL=1  install the GitHub CLI without asking
+#   APPFORGE_AUTO_INSTALL=1  install the GitHub CLI without asking (and skip interactive prompts)
 #   APPFORGE_NO_EXTRAS=1     never offer the GitHub CLI
 #   APPFORGE_NO_REGISTER=1   do not change VS Code / Claude Code settings
 #   APPFORGE_DIR             where to put AppForge when this script is not inside a copy of it
@@ -29,14 +30,52 @@
 & {
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is many times faster without the progress bar
+# Ensure TLS 1.2 on Windows PowerShell 5.1 before any HTTPS request.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $repo = "MateuszM02/AppForge"
 $ref = if ($env:APPFORGE_REF) { $env:APPFORGE_REF } else { "main" }
-$base = Join-Path $env:LOCALAPPDATA "AppForge"
+$safeRef = ($ref -replace '[^A-Za-z0-9._-]', '-')
+$base = if ($env:APPFORGE_HOME) { $env:APPFORGE_HOME } else { Join-Path $env:LOCALAPPDATA "AppForge" }
 $nodeDir = Join-Path $base "node"
 $toolBin = Join-Path $env:USERPROFILE ".local\bin"
 
 function Test-Command($name) { [bool](Get-Command $name -ErrorAction SilentlyContinue) }
+
+function Write-Utf8NoBom([string]$path, [string]$content) {
+    $parent = Split-Path -Parent $path
+    if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
+    [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
+}
+
+function Expand-ZipSafe([string]$zipPath, [string]$destDir) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
+    New-Item -ItemType Directory -Force $destDir | Out-Null
+    $destRoot = [IO.Path]::GetFullPath($destDir)
+    if (-not $destRoot.EndsWith([IO.Path]::DirectorySeparatorChar.ToString())) {
+        $destRoot += [IO.Path]::DirectorySeparatorChar
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if (-not $entry.FullName) { continue }
+            $target = [IO.Path]::GetFullPath((Join-Path $destDir $entry.FullName))
+            if (-not $target.StartsWith($destRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Refusing to extract unsafe archive entry: $($entry.FullName)"
+            }
+            if ($entry.FullName.EndsWith("/") -or $entry.FullName.EndsWith("\")) {
+                if (-not (Test-Path $target)) { New-Item -ItemType Directory -Force $target | Out-Null }
+                continue
+            }
+            $parent = Split-Path -Parent $target
+            if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
 
 # Runs a native program. Windows PowerShell 5.1 turns anything a program writes to stderr (git progress, npm
 # warnings) into an error when output is captured, which "Stop" would make fatal; success is judged by
@@ -46,6 +85,14 @@ function Invoke-Native([scriptblock]$run) {
     $ErrorActionPreference = "Continue"
     try { & $run 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } else { Write-Host $_ } } }
     finally { $ErrorActionPreference = $saved }
+}
+
+function Stop-PrivateNode {
+    $prefix = $nodeDir
+    if (-not $prefix.EndsWith("\")) { $prefix += "\" }
+    Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 # Yes/no question (default yes). Never blocks when nobody can answer.
@@ -75,34 +122,48 @@ function Get-AppDir {
         return $here
     }
     $dir = if ($env:APPFORGE_DIR) { $env:APPFORGE_DIR } else { Join-Path $base "app" }
+    $parent = Split-Path -Parent $dir
+    if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
     if (Test-Path (Join-Path $dir ".git")) {
         Write-Host "Updating AppForge in $dir (git pull)..."
         Invoke-Native { git -C $dir pull --ff-only }
         if ($LASTEXITCODE -ne 0) {
-            # The history was rewritten once (2026-11-29), so pull can't fast-forward: a clean copy moves to the new one.
-            if (git -C $dir status --porcelain) { throw "git pull failed in $dir (it has local changes: commit or remove them)" }
+            # If history was rewritten, move a clean copy to the remote branch; refuse dirty trees.
+            $saved = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $dirty = (git -C $dir status --porcelain 2>$null)
+            $statusCode = $LASTEXITCODE
+            $ErrorActionPreference = $saved
+            if ($statusCode -ne 0) { throw "git status failed in $dir" }
+            if ($dirty) { throw "git pull failed in $dir (it has local changes: commit or remove them)" }
             Invoke-Native { git -C $dir fetch --depth 1 origin $ref }
             if ($LASTEXITCODE -eq 0) { Invoke-Native { git -C $dir checkout -q -B $ref FETCH_HEAD } }
             if ($LASTEXITCODE -ne 0) { throw "git pull failed in $dir" }
         }
     } elseif (Test-Command git) {
-        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
         Write-Host "Downloading AppForge to $dir (git clone)..."
-        Invoke-Native { git clone --depth 1 --branch $ref "https://github.com/$repo.git" $dir }
+        $tmpClone = Join-Path $parent ".appforge-clone-$PID"
+        if (Test-Path $tmpClone) { Remove-Item -Recurse -Force $tmpClone }
+        Invoke-Native { git clone --depth 1 --branch $ref "https://github.com/$repo.git" $tmpClone }
         if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
+        Stop-PrivateNode
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        Move-Item $tmpClone $dir
     } else {
         Write-Host "Downloading AppForge to $dir..."
-        $zip = Join-Path ([IO.Path]::GetTempPath()) "appforge-$ref.zip"
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) "appforge-$ref-unzip"
-        Invoke-WebRequest "https://codeload.github.com/$repo/zip/refs/heads/$ref" -OutFile $zip -UseBasicParsing
-        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-        Expand-Archive $zip -DestinationPath $tmp -Force
-        $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
-        # Keep the old build (node_modules, dist) out of the way of the new files, then drop it.
-        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-        New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
-        Move-Item $inner.FullName $dir
-        Remove-Item -Recurse -Force $tmp, $zip -ErrorAction SilentlyContinue
+        $zip = Join-Path $parent ".appforge-$safeRef.zip"
+        $tmp = Join-Path $parent ".appforge-$safeRef-unzip"
+        try {
+            Invoke-WebRequest "https://codeload.github.com/$repo/zip/refs/heads/$ref" -OutFile $zip -UseBasicParsing
+            Expand-ZipSafe $zip $tmp
+            $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
+            if (-not $inner) { throw "Downloaded archive was empty" }
+            Stop-PrivateNode
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            Move-Item $inner.FullName $dir
+        } finally {
+            Remove-Item -Recurse -Force $tmp, $zip -ErrorAction SilentlyContinue
+        }
     }
     return $dir
 }
@@ -120,19 +181,22 @@ function Install-Node {
     $version = ($index | Where-Object { $_.version -like "v24.*" -and $_.lts } | Select-Object -First 1).version
     if (-not $version) { throw "Could not find a Node.js 24 LTS release on nodejs.org" }
     $name = "node-$version-win-$arch"
-    $zip = Join-Path ([IO.Path]::GetTempPath()) "$name.zip"
-    Invoke-WebRequest "https://nodejs.org/dist/$version/$name.zip" -OutFile $zip -UseBasicParsing
-    $sums = (Invoke-WebRequest "https://nodejs.org/dist/$version/SHASUMS256.txt" -UseBasicParsing).Content
-    $expected = (($sums -split "`n") | Where-Object { $_ -match " $name\.zip$" } | Select-Object -First 1) -split '\s+' | Select-Object -First 1
-    $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-    if (-not $expected -or $expected -ne $actual) { Remove-Item $zip; throw "Node.js download is corrupt (SHA-256 mismatch)" }
-    $tmp = Join-Path $base "node-new"
-    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-    Expand-Archive $zip -DestinationPath $tmp -Force
-    Remove-Item $zip
-    if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-    Move-Item (Join-Path $tmp $name) $nodeDir
-    Remove-Item -Recurse -Force $tmp
+    if (-not (Test-Path $base)) { New-Item -ItemType Directory -Force $base | Out-Null }
+    $zip = Join-Path $base ".node-$name.zip"
+    $tmp = Join-Path $base ".node-new"
+    try {
+        Invoke-WebRequest "https://nodejs.org/dist/$version/$name.zip" -OutFile $zip -UseBasicParsing
+        $sums = (Invoke-WebRequest "https://nodejs.org/dist/$version/SHASUMS256.txt" -UseBasicParsing).Content
+        $expected = (($sums -split "`n") | Where-Object { $_ -match " $name\.zip$" } | Select-Object -First 1) -split '\s+' | Select-Object -First 1
+        $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if (-not $expected -or $expected -ne $actual) { throw "Node.js download is corrupt (SHA-256 mismatch)" }
+        Expand-ZipSafe $zip $tmp
+        Stop-PrivateNode
+        if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
+        Move-Item (Join-Path $tmp $name) $nodeDir
+    } finally {
+        Remove-Item -Recurse -Force $tmp, $zip -ErrorAction SilentlyContinue
+    }
     Write-Host "Node.js $version installed in $nodeDir"
     return $exe
 }
@@ -155,6 +219,7 @@ function Build-AppForge([string]$dir, [string]$node) {
     }
     $was = if ($built) { $built.version } else { "none" }
     Write-Host "Installing AppForge $($pkg.version) (built before: $was)..."
+    Stop-PrivateNode
     Push-Location $dir
     try {
         Invoke-Native { & $node $npm ci --no-audit --no-fund --loglevel=error }
@@ -167,13 +232,39 @@ function Build-AppForge([string]$dir, [string]$node) {
 function Install-Shim([string]$dir, [string]$node) {
     New-Item -ItemType Directory -Force $toolBin | Out-Null
     $cli = Join-Path $dir "dist\server\src\cli.js"
-    Set-Content -Path (Join-Path $toolBin "appforge.cmd") -Encoding ascii -Value "@`"$node`" `"$cli`" %*"
+    $cmdBody = "@echo off`r`nchcp 65001 >nul`r`n`"$node`" `"$cli`" %*`r`n"
+    Write-Utf8NoBom (Join-Path $toolBin "appforge.cmd") $cmdBody
+
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    if (-not (($userPath -split ";") -contains $toolBin)) {
-        [Environment]::SetEnvironmentVariable("Path", (($userPath, $toolBin) | Where-Object { $_ }) -join ";", "User")
+    $parts = if ($userPath) { $userPath -split ";" | Where-Object { $_ } } else { @() }
+    if ($parts -notcontains $toolBin) {
+        [Environment]::SetEnvironmentVariable("Path", (($parts + $toolBin) -join ";"), "User")
         Write-Host "Added $toolBin to your PATH (new terminals will find 'appforge')."
     }
     Update-SessionPath
+
+    # Install PowerShell completer when shipped in the repo.
+    $srcComp = Join-Path $dir "completions\appforge-completer.ps1"
+    if (Test-Path $srcComp) {
+        $dstComp = Join-Path $base "completions\appforge-completer.ps1"
+        Write-Utf8NoBom $dstComp (Get-Content $srcComp -Raw)
+        $markerStart = "# >>> appforge:completion >>>"
+        $markerEnd = "# <<< appforge:completion <<<"
+        $escapedComp = $dstComp.Replace("'", "''")
+        $block = "`r`n$markerStart`r`nif (Test-Path '$escapedComp') { . '$escapedComp' }`r`n$markerEnd`r`n"
+        $profileDirs = @(
+            (Join-Path $env:USERPROFILE "Documents\PowerShell\Microsoft.PowerShell_profile.ps1"),
+            (Join-Path $env:USERPROFILE "Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+        )
+        foreach ($prof in $profileDirs) {
+            if (Test-Path $prof) {
+                $txt = Get-Content $prof -Raw
+                if ($txt -notmatch [regex]::Escape($markerStart)) {
+                    Write-Utf8NoBom $prof ($txt.TrimEnd() + $block)
+                }
+            }
+        }
+    }
 }
 
 function Invoke-Extras {
@@ -218,7 +309,6 @@ if ($env:APPFORGE_MINIMAL -ne "1") {
     $cli = Join-Path $dir "dist\server\src\cli.js"
     Invoke-Native { & $node $cli setup browser }
     $failed = $LASTEXITCODE -ne 0
-    # Not through Invoke-Native: the model-profile chooser shows a table and asks, so it needs the console itself.
     $saved = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try { & $node $cli setup models } finally { $ErrorActionPreference = $saved }
@@ -233,7 +323,7 @@ if ($env:APPFORGE_NO_REGISTER -ne "1") {
 }
 
 Write-Host ""
-Invoke-Native { & $node (Join-Path $dir "dist\server\src\cli.js") doctor }
+Invoke-Native { & $node (Join-Path $dir "dist\server\src\cli.js") doctor --fix }
 Write-Host ""
 Write-Host "Done. Open VS Code (or Claude Code), start a chat in agent mode and ask, e.g.:"
 Write-Host "  'Use AppForge to find an open-source habit tracker I can extend.'"

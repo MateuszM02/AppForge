@@ -106,9 +106,17 @@ export class MemoryService {
 
   private locate(id: string): Located {
     const parts = id.trim().split(':');
-    if (parts[0] === 'global' && parts.length === 2) return { scope: 'global', root: this.globalRoot(), hippoId: parts[1]! };
-    if (parts[0] === 'project' && parts.length === 3) {
-      return { scope: 'project', projectKey: parts[1]!, root: this.projectRoot(parts[1]!), hippoId: parts[2]! };
+    const validHippoId = (h: string) => Boolean(h) && !/[/\\\0]/.test(h) && !h.includes('..');
+    if (parts[0] === 'global' && parts.length === 2 && validHippoId(parts[1]!)) {
+      return { scope: 'global', root: this.globalRoot(), hippoId: parts[1]! };
+    }
+    if (parts[0] === 'project' && parts.length === 3 && /^[a-z0-9][a-z0-9-]*$/.test(parts[1]!) && validHippoId(parts[2]!)) {
+      const root = this.projectRoot(parts[1]!);
+      const projectsBase = path.resolve(this.dir, 'projects') + path.sep;
+      if (!path.resolve(root).startsWith(projectsBase)) {
+        throw new Error(`Invalid project key in memory id "${id}".`);
+      }
+      return { scope: 'project', projectKey: parts[1]!, root, hippoId: parts[2]! };
     }
     throw new Error(`Unknown memory id "${id}". Ids look like "global:mem_1a2b3c" or "project:<key>:mem_1a2b3c".`);
   }
@@ -190,7 +198,7 @@ export class MemoryService {
     this.writeIndex();
   }
 
-  async write(input: WriteInput): Promise<WriteResult> {
+  async write(input: WriteInput & { ignoreDuplicateId?: string }): Promise<WriteResult> {
     const title = input.title.trim().split('\n')[0]!.slice(0, 200);
     const body = input.body.trim();
     if (!title) throw new Error('A memory needs a title (one line saying what it is about).');
@@ -203,7 +211,7 @@ export class MemoryService {
     // Near-identical memory already there: strengthen it instead of storing a second copy. (A plain scan, not a
     // recall, so checking does not count as using the other memories.)
     if (fs.existsSync(root)) {
-      const twin = hippoList(root).find((e) => textOverlap(e.content, content) >= 0.85);
+      const twin = hippoList(root).find((e) => e.id !== input.ignoreDuplicateId && textOverlap(e.content, content) >= 0.85);
       if (twin) {
         await hippoOutcome(root, twin.id, true);
         const twinId = this.makeId(where.scope, twin.id, where.projectKey);
@@ -257,22 +265,27 @@ export class MemoryService {
     return this.toItem(e, where);
   }
 
-  /** Replaces a memory's text or tags (stored as a new memory; the old one is forgotten). */
+  /** Replaces a memory's text or tags (writes the new memory first, then forgets the old one so failures never lose data). */
   async update(id: string, patch: { title?: string; body?: string; tags?: string[]; kind?: MemoryKind }): Promise<WriteResult> {
     const old = this.read(id);
     const where = this.locate(id);
     const project = where.projectKey ? this.readProject(where.projectKey) : undefined;
-    await hippoForget(where.root, where.hippoId);
+    const nextTitle = (patch.title ?? old.title).trim().split('\n')[0]!.slice(0, 200);
+    if (!nextTitle) throw new Error('A memory needs a title (one line saying what it is about).');
     const res = await this.write({
       kind: patch.kind ?? (old.kind === 'note' ? 'fact' : old.kind),
-      title: patch.title ?? old.title,
+      title: nextTitle,
       body: patch.body ?? old.body,
       tags: patch.tags ?? old.tags.filter((t) => t !== STARTER_TAG),
       scope: where.scope,
       project,
       pinned: old.pinned,
+      ignoreDuplicateId: where.hippoId,
     });
-    return res;
+    await hippoForget(where.root, where.hippoId);
+    const evicted = await this.enforceLimits(new Set([res.id]));
+    this.writeIndex();
+    return { ...res, evicted: [...res.evicted, ...evicted] };
   }
 
   /** "helpful" makes a memory stronger, "wrong" weaker (it then ranks lower and fades sooner). */

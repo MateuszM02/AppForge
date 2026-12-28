@@ -124,7 +124,7 @@ export async function findRepos(prompt: string, filters: SearchFilters, s: FindS
   const candidates = [...first.candidates, ...second.candidates].filter((c) => keep(c) && !seen.has(c.fullName.toLowerCase()) && seen.add(c.fullName.toLowerCase()));
 
   const { ranked, stats } = await timed('rank', () =>
-    rankCandidates(prompt, candidates, { ...s, includeSmallProjects: f.includeSmallProjects, pushedWithinDays: f.pushedWithinDays }, { embed, rerank: deps.rerank, readmeHeads: deps.readmeHeads }),
+    rankCandidates(prompt, candidates, { ...s, includeSmallProjects: f.includeSmallProjects, pushedWithinDays: f.pushedWithinDays, license: f.license }, { embed, rerank: deps.rerank, readmeHeads: deps.readmeHeads }),
   );
   return {
     candidates, ranked, rank: stats, queries, topics: topics?.topics ?? [], expansion,
