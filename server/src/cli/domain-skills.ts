@@ -88,7 +88,7 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
       }
       case 'sources': {
         const action = pos[0] ?? 'list';
-        const sources = [...loadConfig().skills.sources];
+        const sources = structuredClone(loadConfig().skills.sources);
         if (action === 'list') {
           console.log(JSON.stringify(sb.status().sources, null, 2));
           return 0;

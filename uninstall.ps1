@@ -128,12 +128,14 @@ if ((Test-Path (Join-Path $base "memory")) -or (Test-Path (Join-Path $base "conf
     }
 }
 
-foreach ($name in [Environment]::GetEnvironmentVariables("User").Keys) {
-    if ($name -like "APPFORGE_*") {
-        if ($name -eq "APPFORGE_MEMORY_DIR") { continue }
-        if (-not $deletingData -and $name -eq "APPFORGE_HOME") { continue }
-        [Environment]::SetEnvironmentVariable($name, $null, "User")
-        Write-Host "Removed environment variable $name"
+if (-not $HomeDir) {
+    foreach ($name in [Environment]::GetEnvironmentVariables("User").Keys) {
+        if ($name -like "APPFORGE_*") {
+            if ($name -eq "APPFORGE_MEMORY_DIR") { continue }
+            if (-not $deletingData -and $name -eq "APPFORGE_HOME") { continue }
+            [Environment]::SetEnvironmentVariable($name, $null, "User")
+            Write-Host "Removed environment variable $name"
+        }
     }
 }
 

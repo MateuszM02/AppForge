@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { parseNetscapeCookies, validateBrowserUrl } from '../camofox-browser/src/tools.js';
+import { hippoRemember } from '../memory/src/hippo.js';
 import { MemoryService } from '../memory/src/memory.js';
 import { buildQueries, discoverTopics, qualifiersFor } from '../RepoRadar/headless/fetch.js';
 import { rankCandidates, type RankCandidate } from '../RepoRadar/headless/rank.js';
@@ -268,12 +269,18 @@ test('0.6.2 wave 1: memory update/consolidate, config corruption/bounds, SSRF, d
     const strong = await memPin.write({ kind: 'lesson', title: 'Always validate external webhook signatures', body: 'Verify HMAC before processing payloads.', scope: 'global' });
     await memPin.feedback(strong.id, true);
     await memPin.feedback(strong.id, true);
-    const pinned = await memPin.write({ kind: 'lesson', title: 'Always validate external webhook signatures', body: 'Verify HMAC before processing payloads carefully.', scope: 'global', pinned: true });
-    // Force a near-duplicate that bypasses write dedup by writing a slightly distinct body, or assert consolidate keeps pinned item
-    if (!pinned.duplicateOf) {
-      await memPin.consolidate();
-      assert.ok(memPin.read(pinned.id).pinned);
-    }
+    const pinnedRaw = await hippoRemember(
+      path.join(pinDir, 'global'),
+      'Always validate external webhook signatures\n\nVerify HMAC before processing payloads carefully.',
+      ['lesson'],
+      { pinned: true },
+    );
+    const pinnedId = `global:${pinnedRaw.id}`;
+    const cons = await memPin.consolidate();
+    assert.equal(cons.merged.length, 1);
+    assert.equal(cons.merged[0]?.kept, pinnedId);
+    assert.equal(cons.merged[0]?.removed, strong.id);
+    assert.equal(memPin.read(pinnedId).pinned, true);
 
     // 3. config.ts prototype keys, browser.port bounds, corrupt config.json refusal
     assert.throws(() => setSetting('browser.port', '70000'));
