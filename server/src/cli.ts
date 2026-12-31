@@ -18,8 +18,9 @@ function hasHelpFlag(args: string[]): boolean {
 
 async function main(argv: string[]): Promise<number> {
   const [cmd, sub, ...rest] = argv;
-  if (cmd && cmd !== 'help' && Object.hasOwn(TOPIC_HELP, cmd) && hasHelpFlag(argv.slice(1))) {
-    console.log(TOPIC_HELP[cmd]);
+  const helpTopic = cmd === '--version' || cmd === '-v' ? 'version' : cmd;
+  if (helpTopic && helpTopic !== 'help' && Object.hasOwn(TOPIC_HELP, helpTopic) && hasHelpFlag(argv.slice(1))) {
+    console.log(TOPIC_HELP[helpTopic]);
     return 0;
   }
   switch (cmd) {

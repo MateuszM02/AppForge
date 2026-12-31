@@ -190,3 +190,74 @@ test('manifest: detects version/commit drift and extracts CHANGELOG delta notes'
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('0.6.2 wave 2: CLI edge cases, bash/pwsh completions, and uninstall.sh --home isolation', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-w2-cli-'));
+  const fakeUser = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-w2-user-'));
+  try {
+    const vh = runCli(['--version', '--help'], home);
+    assert.equal(vh.status, 0, vh.stderr);
+    assert.match(vh.stdout, /version/i);
+
+    const noTitle = runCli(['memory', 'write', '--body', 'only body'], home);
+    assert.equal(noTitle.status, 2, noTitle.stderr);
+
+    const dashes = runCli(['memory', 'write', '--title', 'Dash test entry', '--body', '---', '--json'], home);
+    assert.equal(dashes.status, 0, dashes.stderr);
+    const dashId = JSON.parse(dashes.stdout).id as string;
+    const readDash = runCli(['memory', 'read', dashId, '--json'], home);
+    assert.equal(JSON.parse(readDash.stdout).body, '---');
+
+    const cfgPathJson = runCli(['config', 'path', '--json'], home);
+    assert.equal(cfgPathJson.status, 0);
+    assert.equal(JSON.parse(cfgPathJson.stdout).path, path.join(home, 'config.json'));
+
+    const cfgBadJson = runCli(['config', 'set', 'skills.sources', '[bad'], home);
+    assert.equal(cfgBadJson.status, 2, cfgBadJson.stderr);
+
+    // Bash completion syntax & load
+    const bashCheck = spawnSync('bash', ['-c', `source "${path.join(repoRoot, 'completions', 'appforge.bash')}" && complete -p appforge`], {
+      encoding: 'utf8',
+    });
+    if (!bashCheck.error) {
+      assert.equal(bashCheck.status, 0, bashCheck.stderr);
+      assert.match(bashCheck.stdout, /_appforge_completions/);
+    }
+
+    // PowerShell TabExpansion2 on `appforge skills --` must return flags (not empty)
+    const completerPath = path.join(repoRoot, 'completions', 'appforge-completer.ps1').replace(/'/g, "''");
+    const pwshCheck = spawnSync(
+      'pwsh',
+      ['-NoProfile', '-Command', `. '${completerPath}'; $r = TabExpansion2 -inputScript 'appforge skills --' -cursorColumn 18; ($r.CompletionMatches | ForEach-Object { $_.CompletionText }) -join ','`],
+      { encoding: 'utf8' },
+    );
+    if (!pwshCheck.error) {
+      assert.equal(pwshCheck.status, 0, pwshCheck.stderr);
+      assert.match(pwshCheck.stdout, /--json/);
+    }
+
+    // uninstall.sh --home must NOT delete ~/.local/bin/appforge or strip ~/.zshrc
+    const binDir = path.join(fakeUser, '.local', 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const shim = path.join(binDir, 'appforge');
+    fs.writeFileSync(shim, '#!/bin/sh\necho keep-me\n');
+    const rc = path.join(fakeUser, '.zshrc');
+    fs.writeFileSync(rc, '# >>> appforge:completion >>>\n# keep\n# <<< appforge:completion <<<\n');
+    const isolated = path.join(home, 'iso-uninst');
+    fs.mkdirSync(isolated, { recursive: true });
+    fs.writeFileSync(path.join(isolated, 'install-manifest.json'), '{}');
+    if (process.platform !== 'win32') {
+      const un = spawnSync('sh', [path.join(repoRoot, 'uninstall.sh'), '-y', '--keep-data', '--keep-browser', '--home', isolated], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: fakeUser, ZDOTDIR: fakeUser, CI: '1' },
+      });
+      assert.equal(un.status, 0, un.stderr);
+      assert.equal(fs.existsSync(shim), true);
+      assert.match(fs.readFileSync(rc, 'utf8'), /appforge:completion/);
+      assert.equal(fs.existsSync(path.join(isolated, 'install-manifest.json')), false);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(fakeUser, { recursive: true, force: true });
+  }
+});

@@ -36,15 +36,27 @@ export function writeInstallManifest(baseDir: string = dataDir(), overrides: Par
   const binFiles = overrides.binFiles ?? (fs.existsSync(binCandidate) ? [binCandidate] : []);
   const profiles: string[] = [];
   if (process.platform === 'win32') {
-    const docs = path.join(os.homedir(), 'Documents');
-    for (const p of [
-      path.join(docs, 'PowerShell', 'Microsoft.PowerShell_profile.ps1'),
-      path.join(docs, 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1'),
-    ]) {
-      try {
-        if (fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('# >>> appforge:')) profiles.push(p);
-      } catch {
-        // ignore unreadable profile
+    const home = os.homedir();
+    const docsDirs = new Set<string>([path.join(home, 'Documents')]);
+    try {
+      for (const entry of fs.readdirSync(home, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^OneDrive/i.test(entry.name)) {
+          docsDirs.add(path.join(home, entry.name, 'Documents'));
+        }
+      }
+    } catch {
+      // ignore
+    }
+    for (const docs of docsDirs) {
+      for (const p of [
+        path.join(docs, 'PowerShell', 'Microsoft.PowerShell_profile.ps1'),
+        path.join(docs, 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1'),
+      ]) {
+        try {
+          if (fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('# >>> appforge:')) profiles.push(p);
+        } catch {
+          // ignore unreadable profile
+        }
       }
     }
   } else {

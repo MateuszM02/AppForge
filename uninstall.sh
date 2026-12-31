@@ -14,6 +14,7 @@ KEEP_DATA=0
 PURGE_DATA=0
 KEEP_BROWSER=0
 CUSTOM_HOME="${APPFORGE_HOME:-}"
+EXPLICIT_HOME=0
 SKIP_PID=""
 
 while [ $# -gt 0 ]; do
@@ -31,8 +32,12 @@ while [ $# -gt 0 ]; do
       shift
       [ $# -gt 0 ] || { echo "--home requires a directory" >&2; exit 2; }
       CUSTOM_HOME="$1"
+      EXPLICIT_HOME=1
       ;;
-    --home=*) CUSTOM_HOME="${1#--home=}" ;;
+    --home=*)
+      CUSTOM_HOME="${1#--home=}"
+      EXPLICIT_HOME=1
+      ;;
     -h|--help)
       echo "Usage: uninstall.sh [-y|--yes] [--keep-data] [--purge-data] [--keep-browser] [--home DIR]"
       exit 0
@@ -61,6 +66,7 @@ TOOL_BIN="$HOME/.local/bin"
 
 confirm_default_no() {
   [ "$AUTO_YES" = "1" ] && return 0
+  [ "${CI:-}" = "1" ] || [ "${CI:-}" = "true" ] && return 1
   [ -r /dev/tty ] || return 1
   printf '%s [y/N] ' "$1" > /dev/tty
   read -r answer < /dev/tty || return 1
@@ -74,14 +80,22 @@ strip_profile() {
   [ -f "$rc" ] || return 0
   grep -qE 'appforge: ~/.local/bin|# >>> appforge:(path|completion) >>>' "$rc" 2>/dev/null || return 0
   tmp="$(mktemp "${TMPDIR:-/tmp}/appforge-rc-XXXXXX")"
-  awk '
+  if ! awk '
     /# >>> appforge:(path|completion) >>>/ { skip=1; next }
     /# <<< appforge:(path|completion) <<</ { skip=0; next }
     /appforge: ~\/\.local\/bin/ { next }
     !skip { print }
-  ' "$rc" > "$tmp"
-  # Copy contents back so symlinked dotfiles stay symlinks.
-  cat "$tmp" > "$rc" && rm -f "$tmp"
+  ' "$rc" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if [ -L "$rc" ]; then
+    # Keep symlinked dotfiles as symlinks; stage a same-dir copy and verify before overwriting.
+    cat "$tmp" > "$rc" && rm -f "$tmp"
+  else
+    rc_tmp="$(mktemp "$(dirname "$rc")/.appforge-rc-XXXXXX")"
+    cp "$tmp" "$rc_tmp" && mv "$rc_tmp" "$rc" && rm -f "$tmp"
+  fi
   echo "Removed AppForge entries from $rc"
 }
 
@@ -91,8 +105,8 @@ CLI=""
 for d in "$here" "$BASE/app"; do
   if [ -n "$d" ] && [ -f "$d/dist/server/src/cli.js" ]; then CLI="$d/dist/server/src/cli.js"; break; fi
 done
-if [ -n "$CUSTOM_HOME" ]; then
-  echo "Skipped client unregister because --home / APPFORGE_HOME was specified."
+if [ "$EXPLICIT_HOME" = "1" ]; then
+  echo "Skipped client unregister, shim, and shell profile cleanup because --home was specified."
 elif [ -n "$CLI" ] && [ -x "$NODE" ]; then
   "$NODE" "$CLI" unregister all
 else
@@ -100,19 +114,32 @@ else
 fi
 
 target_node="$BASE/node/bin/node"
+killed_any=0
 ps -eo pid=,args= 2>/dev/null | while read -r pid args; do
   case "$args" in
     *"$target_node"*)
       [ -n "$SKIP_PID" ] && [ "$pid" = "$SKIP_PID" ] && continue
       kill -TERM "$pid" 2>/dev/null || true
+      killed_any=1
       ;;
   esac
 done
-remove "$TOOL_BIN/appforge"
-for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.zprofile"; do
-  strip_profile "$rc"
+# Brief wait so running servers can flush SQLite WALs before files are deleted.
+i=0
+while [ "$i" -lt 10 ]; do
+  still=$(ps -eo pid=,args= 2>/dev/null | awk -v t="$target_node" -v s="$SKIP_PID" 'index($0, t) && ($1 != s) { found=1 } END { print found+0 }')
+  [ "$still" = "0" ] && break
+  sleep 0.2
+  i=$((i + 1))
 done
-rm -f "$HOME"/.zcompdump* 2>/dev/null || true
+if [ "$EXPLICIT_HOME" != "1" ]; then
+  remove "$TOOL_BIN/appforge"
+  zsh_dir="${ZDOTDIR:-$HOME}"
+  for rc in "$HOME/.profile" "$HOME/.bashrc" "$zsh_dir/.zshrc" "$zsh_dir/.zprofile"; do
+    strip_profile "$rc"
+  done
+  rm -f "$zsh_dir"/.zcompdump* 2>/dev/null || true
+fi
 
 for sub in app node cache models browser logs completions install-manifest.json; do
   remove "$BASE/$sub"

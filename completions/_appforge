@@ -67,7 +67,7 @@ _appforge() {
       if (( CURRENT == 3 )); then
         subcmds=('all:browser and models' 'browser:Camoufox browser' 'models:repo-search models')
         _describe -t subcmds 'target' subcmds
-      elif (( CURRENT == 4 )); then
+      elif (( CURRENT == 4 )) && [[ "${words[3]:-}" != "browser" ]]; then
         subcmds=('small:0.2 GB CPU-friendly' 'balanced:1.2 GB' 'best:2.6 GB highest quality')
         _describe -t subcmds 'profile' subcmds
       fi
@@ -97,8 +97,11 @@ _appforge() {
       elif (( CURRENT == 4 )) && [[ "${words[3]:-}" == "sources" ]]; then
         subcmds=('list:list sources' 'add:add source' 'enable:enable source' 'disable:disable source' 'remove:remove source')
         _describe -t subcmds 'sources action' subcmds
+      elif [[ "${words[3]:-}" == "sources" ]]; then
+        flags=('-h:show help' '--help:show help' '--json:output JSON')
+        _describe -t flags 'flag' flags
       else
-        flags=('--force:force full sync' '--kind:item kind' '--source:source key' '--limit:max results' '--client:target client' '--scope:user or project' '--project:project dir' '--overwrite:overwrite existing' '--accept-risks:allow flagged skills' '--json:output JSON')
+        flags=('--force:force full sync' '--kind:item kind' '--source:source key' '--limit:max results' '--client:target client' '--scope:user or project' '--project:project dir' '--overwrite:overwrite existing' '--accept-risks:allow flagged skills' '--json:output JSON' '-h:show help' '--help:show help')
         _describe -t flags 'flag' flags
       fi
       ;;

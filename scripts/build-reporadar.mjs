@@ -10,6 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -63,13 +64,20 @@ await build({
 });
 console.log('built dist/reporadar/headless.mjs');
 
-// The version and runtime ABI this build is of: installers rebuild if any of these change.
+// The version, commit, and runtime ABI this build is of: installers rebuild if any of these change.
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+let gitCommit = null;
+try {
+  gitCommit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+} catch {
+  gitCommit = null;
+}
 fs.writeFileSync(
   path.join(root, 'dist', 'build.json'),
   JSON.stringify(
     {
       version,
+      gitCommit,
       nodeMajor: Number(process.versions.node.split('.')[0]),
       platform: process.platform,
       arch: process.arch,

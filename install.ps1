@@ -43,10 +43,53 @@ $toolBin = Join-Path $env:USERPROFILE ".local\bin"
 
 function Test-Command($name) { [bool](Get-Command $name -ErrorAction SilentlyContinue) }
 
+function Read-Utf8Text([string]$path) {
+    return [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false))
+}
+
 function Write-Utf8NoBom([string]$path, [string]$content) {
     $parent = Split-Path -Parent $path
     if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
-    [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
+    $tmp = "$path.tmp-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
+    try {
+        [IO.File]::WriteAllText($tmp, $content, [Text.UTF8Encoding]::new($false))
+        if (Test-Path $path) {
+            Move-Item -Path $tmp -Destination $path -Force
+        } else {
+            Move-Item -Path $tmp -Destination $path
+        }
+    } finally {
+        if (Test-Path $tmp) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
+    }
+}
+
+function Swap-Directory([string]$src, [string]$dst) {
+    $prev = "$dst.prev-$PID"
+    if (Test-Path $prev) { Remove-Item -Recurse -Force $prev -ErrorAction SilentlyContinue }
+    if (Test-Path $dst) { Move-Item -Path $dst -Destination $prev }
+    try {
+        Move-Item -Path $src -Destination $dst
+        if (Test-Path $prev) { Remove-Item -Recurse -Force $prev -ErrorAction SilentlyContinue }
+    } catch {
+        if ((Test-Path $prev) -and -not (Test-Path $dst)) { Move-Item -Path $prev -Destination $dst -ErrorAction SilentlyContinue }
+        throw
+    }
+}
+
+function Get-CmdSafePath([string]$p) {
+    if ($p -match '^[\x20-\x7E]+$') { return $p }
+    if ($env:LOCALAPPDATA -and $p.StartsWith($env:LOCALAPPDATA, [StringComparison]::OrdinalIgnoreCase)) {
+        return "%LOCALAPPDATA%" + $p.Substring($env:LOCALAPPDATA.Length)
+    }
+    if ($env:USERPROFILE -and $p.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) {
+        return "%USERPROFILE%" + $p.Substring($env:USERPROFILE.Length)
+    }
+    try {
+        $fso = New-Object -ComObject Scripting.FileSystemObject
+        return $fso.GetFile($p).ShortPath
+    } catch {
+        return $p
+    }
 }
 
 function Expand-ZipSafe([string]$zipPath, [string]$destDir) {
@@ -91,14 +134,20 @@ function Invoke-Native([scriptblock]$run) {
 function Stop-PrivateNode {
     $prefix = $nodeDir
     if (-not $prefix.EndsWith("\")) { $prefix += "\" }
-    Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
+    foreach ($p in $procs) {
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($p in $procs) {
+        Wait-Process -Id $p.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    }
 }
 
 # Yes/no question (default yes). Never blocks when nobody can answer.
 function Confirm-Step([string]$question) {
     if ($env:APPFORGE_AUTO_INSTALL -eq "1") { return $true }
+    if ($env:CI -eq "1" -or $env:CI -eq "true") { return $false }
     if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { return $false }
     $answer = Read-Host "$question [Y/n]"
     return -not ($answer -match "^\s*n(o)?\s*$")
@@ -118,7 +167,7 @@ function Update-SessionPath {
 
 function Get-AppDir {
     $here = $PSScriptRoot
-    if ($here -and (Test-Path (Join-Path $here "package.json")) -and ((Get-Content (Join-Path $here "package.json") -Raw) -match '"name":\s*"appforge"')) {
+    if ($here -and (Test-Path (Join-Path $here "package.json")) -and ((Read-Utf8Text (Join-Path $here "package.json")) -match '"name":\s*"appforge"')) {
         Write-Host "Using AppForge in $here"
         return $here
     }
@@ -148,20 +197,18 @@ function Get-AppDir {
         Invoke-Native { git clone --depth 1 --branch $ref "https://github.com/$repo.git" $tmpClone }
         if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
         Stop-PrivateNode
-        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-        Move-Item $tmpClone $dir
+        Swap-Directory $tmpClone $dir
     } else {
         Write-Host "Downloading AppForge to $dir..."
-        $zip = Join-Path $parent ".appforge-$safeRef.zip"
-        $tmp = Join-Path $parent ".appforge-$safeRef-unzip"
+        $zip = Join-Path $parent ".appforge-$safeRef-$PID.zip"
+        $tmp = Join-Path $parent ".appforge-$safeRef-unzip-$PID"
         try {
             Invoke-WebRequest "https://codeload.github.com/$repo/zip/$ref" -OutFile $zip -UseBasicParsing
             Expand-ZipSafe $zip $tmp
             $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
             if (-not $inner) { throw "Downloaded archive was empty" }
             Stop-PrivateNode
-            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-            Move-Item $inner.FullName $dir
+            Swap-Directory $inner.FullName $dir
         } finally {
             Remove-Item -Recurse -Force $tmp, $zip -ErrorAction SilentlyContinue
         }
@@ -175,12 +222,12 @@ function Install-Node {
     if (Test-Path $exe) {
         try {
             $v = (& $exe --version) 2>$null
-            if ($v -match '^v24\.') { Write-Host "Node.js $v (private copy) is ready."; return $exe }
+            if ($LASTEXITCODE -eq 0 -and $v -match '^v24\.') { Write-Host "Node.js $v (private copy) is ready."; return $exe }
         } catch {
             # corrupt binary: re-download
         }
     }
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64") { "arm64" } else { "x64" }
     Write-Host "Downloading Node.js 24 LTS ($arch)..."
     $sums = (Invoke-WebRequest "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt" -UseBasicParsing).Content
     $matchLine = ($sums -split "\r?\n") | Where-Object { $_ -match "node-v24\.\d+\.\d+-win-$arch\.zip$" } | Select-Object -First 1
@@ -191,16 +238,15 @@ function Install-Node {
     $name = $filename -replace '\.zip$', ''
     $version = ($name -replace '^node-', '') -replace "-win-$arch$", ''
     if (-not (Test-Path $base)) { New-Item -ItemType Directory -Force $base | Out-Null }
-    $zip = Join-Path $base ".node-$name.zip"
-    $tmp = Join-Path $base ".node-new"
+    $zip = Join-Path $base ".node-$name-$PID.zip"
+    $tmp = Join-Path $base ".node-new-$PID"
     try {
         Invoke-WebRequest "https://nodejs.org/dist/latest-v24.x/$filename" -OutFile $zip -UseBasicParsing
         $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
         if (-not $expected -or $expected -ne $actual) { throw "Node.js download is corrupt (SHA-256 mismatch)" }
         Expand-ZipSafe $zip $tmp
         Stop-PrivateNode
-        if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-        Move-Item (Join-Path $tmp $name) $nodeDir
+        Swap-Directory (Join-Path $tmp $name) $nodeDir
     } finally {
         Remove-Item -Recurse -Force $tmp, $zip -ErrorAction SilentlyContinue
     }
@@ -209,11 +255,11 @@ function Install-Node {
 }
 
 function Get-Json([string]$file) {
-    if (Test-Path $file) { return Get-Content $file -Raw | ConvertFrom-Json }
+    if (Test-Path $file) { return (Read-Utf8Text $file) | ConvertFrom-Json }
     return $null
 }
 
-# npm install + build, only when the version in the folder differs from the last build (or nothing is built).
+# npm install + build, only when the version/commit/nodeMajor in the folder differs from the last build.
 function Build-AppForge([string]$dir, [string]$node) {
     $pkg = Get-Json (Join-Path $dir "package.json")
     $built = Get-Json (Join-Path $dir "dist\build.json")
@@ -221,7 +267,14 @@ function Build-AppForge([string]$dir, [string]$node) {
     $env:CAMOFOX_SKIP_DOWNLOAD = "1"   # `appforge setup browser` downloads it below, with progress
     $env:PATH = "$nodeDir;$env:PATH"   # npm runs scripts with this node
     $wantNode = [int]((& $node -p "process.versions.node.split('.')[0]") 2>$null)
-    if ($built -and $built.version -eq $pkg.version -and $built.nodeMajor -eq $wantNode -and (Test-Path (Join-Path $dir "node_modules"))) {
+    $wantCommit = $null
+    if ((Test-Command git) -and (Test-Path (Join-Path $dir ".git"))) {
+        $wantCommit = ((git -C $dir rev-parse HEAD) 2>$null)
+        if ($LASTEXITCODE -ne 0) { $wantCommit = $null }
+    }
+    $commitOk = (-not $wantCommit) -or (-not $built.gitCommit) -or ($built.gitCommit -eq $wantCommit.Trim())
+    $headlessOk = Test-Path (Join-Path $dir "dist\reporadar\headless.mjs")
+    if ($built -and $built.version -eq $pkg.version -and $built.nodeMajor -eq $wantNode -and $commitOk -and $headlessOk -and (Test-Path (Join-Path $dir "node_modules"))) {
         Write-Host "AppForge $($pkg.version) is already built."
         return
     }
@@ -240,8 +293,14 @@ function Build-AppForge([string]$dir, [string]$node) {
 function Install-Shim([string]$dir, [string]$node) {
     New-Item -ItemType Directory -Force $toolBin | Out-Null
     $cli = Join-Path $dir "dist\server\src\cli.js"
-    $cmdBody = "@echo off`r`n`"$node`" `"$cli`" %*`r`n"
+    $cmdNode = Get-CmdSafePath $node
+    $cmdCli = Get-CmdSafePath $cli
+    $cmdBody = "@echo off`r`n`"$cmdNode`" `"$cmdCli`" %*`r`n"
     Write-Utf8NoBom (Join-Path $toolBin "appforge.cmd") $cmdBody
+    $psNode = $node.Replace("'", "''")
+    $psCli = $cli.Replace("'", "''")
+    $psBody = "& '$psNode' '$psCli' @args`r`nexit `$LASTEXITCODE`r`n"
+    Write-Utf8NoBom (Join-Path $toolBin "appforge.ps1") $psBody
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $parts = if ($userPath) { $userPath -split ";" | Where-Object { $_ } } else { @() }
@@ -255,7 +314,7 @@ function Install-Shim([string]$dir, [string]$node) {
     $srcComp = Join-Path $dir "completions\appforge-completer.ps1"
     if (Test-Path $srcComp) {
         $dstComp = Join-Path $base "completions\appforge-completer.ps1"
-        Write-Utf8NoBom $dstComp (Get-Content $srcComp -Raw)
+        Write-Utf8NoBom $dstComp (Read-Utf8Text $srcComp)
         $markerStart = "# >>> appforge:completion >>>"
         $markerEnd = "# <<< appforge:completion <<<"
         $escapedComp = $dstComp.Replace("'", "''")
@@ -267,8 +326,12 @@ function Install-Shim([string]$dir, [string]$node) {
         if ((Test-Command pwsh) -or (Test-Path (Split-Path -Parent $pwshProfile)) -or (Test-Path $pwshProfile)) {
             $profileDirs += $pwshProfile
         }
+        $ep = try { Get-ExecutionPolicy } catch { $null }
+        if ($ep -eq "Restricted") {
+            Write-Host "Note: PowerShell ExecutionPolicy is Restricted; run 'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned' to enable profile completions."
+        }
         foreach ($prof in $profileDirs) {
-            $txt = if (Test-Path $prof) { Get-Content $prof -Raw } else { "" }
+            $txt = if (Test-Path $prof) { Read-Utf8Text $prof } else { "" }
             if ($null -eq $txt) { $txt = "" }
             if ($txt -notmatch [regex]::Escape($markerStart)) {
                 $prefix = if ($txt.TrimEnd()) { $txt.TrimEnd() } else { "" }

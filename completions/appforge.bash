@@ -24,9 +24,11 @@ _appforge_completions() {
     register|unregister) COMPREPLY=( $(compgen -W "all vscode claude" -- "$cur") ) ;;
     setup)
       if [[ "$COMP_CWORD" -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "all browser models" -- "$cur") )
+        COMPREPLY=( $(compgen -W "all browser models -h --help" -- "$cur") )
+      elif [[ "$COMP_CWORD" -eq 3 && "${COMP_WORDS[2]:-}" != "browser" ]]; then
+        COMPREPLY=( $(compgen -W "small balanced best -h --help" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "small balanced best" -- "$cur") )
+        COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
       fi
       ;;
     config)
@@ -47,9 +49,11 @@ _appforge_completions() {
       if [[ "$COMP_CWORD" -eq 2 ]]; then
         COMPREPLY=( $(compgen -W "sync list search get show install lint sources" -- "$cur") )
       elif [[ "$COMP_CWORD" -eq 3 && "${COMP_WORDS[2]:-}" == "sources" ]]; then
-        COMPREPLY=( $(compgen -W "list add enable disable remove" -- "$cur") )
+        COMPREPLY=( $(compgen -W "list add enable disable remove -h --help" -- "$cur") )
+      elif [[ "${COMP_WORDS[2]:-}" == "sources" ]]; then
+        COMPREPLY=( $(compgen -W "--json -h --help" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "--force --kind --source --limit --client --scope --project --overwrite --accept-risks --json" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--force --kind --source --limit --client --scope --project --overwrite --accept-risks --json -h --help" -- "$cur") )
       fi
       ;;
     repos)

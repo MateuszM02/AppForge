@@ -30,10 +30,15 @@ function parseFlags(args: string[], valueFlags: string[], boolFlags: string[]): 
       break;
     }
     if (vSet.has(a)) {
-      if (i + 1 >= args.length || (args[i + 1]!.startsWith('--') && args[i + 1] !== '--')) {
+      if (i + 1 >= args.length) {
         return `Missing value for ${a}`;
       }
-      values.set(a, args[++i]!);
+      const next = args[i + 1]!;
+      if (next !== '--' && (vSet.has(next) || bSet.has(next))) {
+        return `Missing value for ${a}`;
+      }
+      values.set(a, next);
+      i++;
       continue;
     }
     const eq = a.indexOf('=');
@@ -119,7 +124,8 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
       return 0;
     }
     case 'write': {
-      const title = values.get('--title') ?? '';
+      const title = (values.get('--title') ?? '').trim();
+      if (!title) throw new UsageError('Usage: appforge memory write --title <title> [--body <body>] [--kind K] [--scope global|project]');
       const body = values.get('--body') ?? '';
       const kind = enumOpt(values.get('--kind'), MEMORY_KINDS, '--kind', 'fact') as MemoryKind;
       const scope = enumOpt(values.get('--scope'), ['global', 'project'] as const, '--scope', 'global') as Scope;
@@ -153,11 +159,13 @@ export async function runMemory(sub: string | undefined, rest: string[]): Promis
     }
     case 'reset': {
       const n = await mem.reset({ empty: bools.has('--empty') });
-      console.log(`Removed ${n} memories.${bools.has('--empty') ? '' : ' The starter guidelines were added again.'}`);
+      if (wantJson) console.log(JSON.stringify({ removed: n, empty: bools.has('--empty') }));
+      else console.log(`Removed ${n} memories.${bools.has('--empty') ? '' : ' The starter guidelines were added again.'}`);
       return 0;
     }
     case 'path':
-      console.log(paths.memory);
+      if (wantJson) console.log(JSON.stringify({ path: paths.memory }));
+      else console.log(paths.memory);
       return 0;
     case 'stats':
     case undefined:
@@ -237,7 +245,7 @@ export async function runSkills(sub: string | undefined, rest: string[]): Promis
           acceptRisks: bools.has('--accept-risks'),
         });
         console.log(JSON.stringify(res, null, 2));
-        return res.installed === false && !res.needsConfirmation && Boolean(res.reason) ? 1 : 0;
+        return res.installed === false && !res.note ? 1 : 0;
       }
       case 'lint': {
         if (!pos[0]) {

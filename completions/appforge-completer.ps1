@@ -15,41 +15,41 @@ Register-ArgumentCompleter -Native -CommandName @('appforge', 'appforge.cmd') -S
     if ($prev -eq '--home' -or $prev -eq '--project') { return }
 
     $opts = switch ($cmd) {
-        'version' { @('--json') }
-        'status' { @('--json') }
-        'doctor' { @('--fix', '--json', '--home') }
-        'update' { @('--dry-run', '--force', '--quiet-notes') }
-        'uninstall' { @('-y', '--yes', '--keep-data', '--purge-data', '--keep-browser', '--home') }
-        'completion' { @('zsh', 'bash', 'pwsh') }
-        'register' { @('all', 'vscode', 'claude') }
-        'unregister' { @('all', 'vscode', 'claude') }
+        'version' { @('--json', '-h', '--help') }
+        'status' { @('--json', '-h', '--help') }
+        'doctor' { @('--fix', '--json', '--home', '-h', '--help') }
+        'update' { @('--dry-run', '--force', '--quiet-notes', '-h', '--help') }
+        'uninstall' { @('-y', '--yes', '--keep-data', '--purge-data', '--keep-browser', '--home', '-h', '--help') }
+        'completion' { @('zsh', 'bash', 'pwsh', '-h', '--help') }
+        'register' { @('all', 'vscode', 'claude', '-h', '--help') }
+        'unregister' { @('all', 'vscode', 'claude', '-h', '--help') }
         'setup' {
-            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('all', 'browser', 'models') }
-            elseif (($tokens.Count -eq 3 -and -not $wordToComplete) -or ($tokens.Count -eq 4 -and $wordToComplete -eq $tokens[3])) { @('small', 'balanced', 'best') }
-            else { @() }
+            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub -and $wordToComplete -notlike '-*') { @('all', 'browser', 'models') }
+            elseif ($sub -ne 'browser' -and (($tokens.Count -eq 3 -and -not $wordToComplete) -or ($tokens.Count -eq 4 -and $wordToComplete -eq $tokens[3] -and $wordToComplete -notlike '-*'))) { @('small', 'balanced', 'best') }
+            else { @('-h', '--help') }
         }
-        'config' { if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) { @('list', 'get', 'set', 'reset', 'path') } else { @('--json') } }
+        'config' { if ($tokens.Count -le 3 -and $wordToComplete -eq $sub -and $wordToComplete -notlike '-*') { @('list', 'get', 'set', 'reset', 'path') } else { @('--json', '-h', '--help') } }
         'memory' {
-            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) {
+            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub -and $wordToComplete -notlike '-*') {
                 @('stats', 'list', 'recall', 'read', 'write', 'forget', 'consolidate', 'reindex', 'reset', 'path')
             } else {
-                @('--scope', '--project', '--limit', '--budget', '--kind', '--title', '--body', '--tags', '--pinned', '--empty', '--json')
+                @('--scope', '--project', '--limit', '--budget', '--kind', '--title', '--body', '--tags', '--pinned', '--empty', '--json', '-h', '--help')
             }
         }
         'skills' {
-            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) {
+            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub -and $wordToComplete -notlike '-*') {
                 @('sync', 'list', 'search', 'get', 'show', 'install', 'lint', 'sources')
-            } elseif ($sub -eq 'sources' -and (($tokens.Count -eq 3 -and -not $wordToComplete) -or ($tokens.Count -eq 4 -and $wordToComplete -eq $tokens[3]))) {
+            } elseif ($sub -eq 'sources' -and (($tokens.Count -eq 3 -and -not $wordToComplete) -or ($tokens.Count -eq 4 -and $wordToComplete -eq $tokens[3] -and $wordToComplete -notlike '-*'))) {
                 @('list', 'add', 'enable', 'disable', 'remove')
             } else {
-                @('--force', '--kind', '--source', '--limit', '--client', '--scope', '--project', '--overwrite', '--accept-risks', '--json')
+                @('--force', '--kind', '--source', '--limit', '--client', '--scope', '--project', '--overwrite', '--accept-risks', '--json', '-h', '--help')
             }
         }
         'repos' {
-            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub) {
+            if ($tokens.Count -le 3 -and $wordToComplete -eq $sub -and $wordToComplete -notlike '-*') {
                 @('search', 'details', 'compare', 'tree', 'read')
             } else {
-                @('--language', '--license', '--min-stars', '--pushed-within', '--wait', '--path', '--depth', '--ref', '--json')
+                @('--language', '--license', '--min-stars', '--pushed-within', '--wait', '--path', '--depth', '--ref', '--json', '-h', '--help')
             }
         }
         'help' { $top }

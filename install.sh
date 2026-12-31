@@ -57,7 +57,39 @@ confirm() {
   case "$answer" in [nN]*) return 1 ;; *) return 0 ;; esac
 }
 
-sha256() { if has sha256sum; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+sha256() {
+  if has sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  elif has shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  elif has openssl; then openssl dgst -sha256 "$1" | awk '{print $NF}'
+  else echo "Missing sha256 tool (install sha256sum, shasum, or openssl)." >&2; exit 1
+  fi
+}
+
+preflight() {
+  has curl || { echo "Missing required tool: curl" >&2; exit 1; }
+  has tar || { echo "Missing required tool: tar" >&2; exit 1; }
+  if ! has sha256sum && ! has shasum && ! has openssl; then
+    echo "Missing required SHA-256 tool (sha256sum, shasum, or openssl)" >&2
+    exit 1
+  fi
+}
+
+swap_dir() {
+  src="$1"
+  dst="$2"
+  prev="${dst}.prev-$$"
+  rm -rf "$prev"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    mv "$dst" "$prev"
+  fi
+  if mv "$src" "$dst"; then
+    rm -rf "$prev"
+  else
+    [ -e "$prev" ] && mv "$prev" "$dst" || true
+    echo "Failed to move $src into $dst" >&2
+    exit 1
+  fi
+}
 
 get_app_dir() {
   here=""
@@ -78,12 +110,15 @@ get_app_dir() {
     }
   elif has git; then
     echo "Downloading AppForge to $APP_DIR (git clone)..." >&2
-    tmp_clone="$(dirname "$APP_DIR")/.appforge-clone-$$"
     mkdir -p "$(dirname "$APP_DIR")"
-    rm -rf "$tmp_clone"
-    git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$tmp_clone" >&2
-    rm -rf "$APP_DIR"
-    mv "$tmp_clone" "$APP_DIR"
+    tmp_parent=$(mktemp -d "$(dirname "$APP_DIR")/.appforge-clone-XXXXXX")
+    tmp_clone="$tmp_parent/app"
+    if ! git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$tmp_clone" >&2; then
+      rm -rf "$tmp_parent"
+      exit 1
+    fi
+    swap_dir "$tmp_clone" "$APP_DIR"
+    rm -rf "$tmp_parent"
   else
     echo "Downloading AppForge to $APP_DIR..." >&2
     mkdir -p "$(dirname "$APP_DIR")"
@@ -101,8 +136,7 @@ get_app_dir() {
       echo "Failed to extract AppForge archive" >&2
       exit 1
     fi
-    rm -rf "$APP_DIR"
-    mv "$stage" "$APP_DIR"
+    swap_dir "$stage" "$APP_DIR"
     rm -rf "$tmp"
   fi
 }
@@ -129,20 +163,26 @@ install_node() {
   actual=$(sha256 "$tmp/$filename")
   [ "$expected" = "$actual" ] || { rm -rf "$tmp"; echo "Node.js download is corrupt (SHA-256 mismatch)"; exit 1; }
   tar -xzf "$tmp/$filename" -C "$tmp"
-  rm -rf "$NODE_DIR"
-  mv "$tmp/$name" "$NODE_DIR"
+  swap_dir "$tmp/$name" "$NODE_DIR"
   rm -rf "$tmp"
   echo "Node.js $version installed in $NODE_DIR"
 }
 
 json_version() { [ -f "$1" ] && sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" | head -1 || true; }
+json_commit() { [ -f "$1" ] && sed -n 's/.*"gitCommit": *"\([^"]*\)".*/\1/p' "$1" | head -1 || true; }
 
 build_appforge() {
   want=$(json_version "$APP_DIR/package.json")
   built=$(json_version "$APP_DIR/dist/build.json")
   want_node=$("$NODE_DIR/bin/node" -p "process.versions.node.split('.')[0]")
   built_node=$([ -f "$APP_DIR/dist/build.json" ] && sed -n 's/.*"nodeMajor": *\([0-9]*\).*/\1/p' "$APP_DIR/dist/build.json" | head -1 || true)
-  if [ -n "$built" ] && [ "$built" = "$want" ] && [ "$built_node" = "$want_node" ] && [ -d "$APP_DIR/node_modules" ]; then
+  want_commit=$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || true)
+  built_commit=$(json_commit "$APP_DIR/dist/build.json")
+  commit_ok=1
+  if [ -n "$want_commit" ] && [ -n "$built_commit" ] && [ "$want_commit" != "$built_commit" ]; then
+    commit_ok=0
+  fi
+  if [ -n "$built" ] && [ "$built" = "$want" ] && [ "$built_node" = "$want_node" ] && [ "$commit_ok" = "1" ] && [ -d "$APP_DIR/node_modules" ] && [ -f "$APP_DIR/dist/reporadar/headless.mjs" ]; then
     echo "AppForge $want is already built."
     return
   fi
@@ -178,14 +218,15 @@ EOF
           path_added=1
         fi
       }
+      zsh_dir="${ZDOTDIR:-$HOME}"
       if [ "$(uname -s)" = "Darwin" ]; then
-        add_path_if "$HOME/.zshrc"
-        add_path_if "$HOME/.zprofile"
+        add_path_if "$zsh_dir/.zshrc"
+        add_path_if "$zsh_dir/.zprofile"
         add_path_if "$HOME/.profile"
       else
         add_path_if "$HOME/.profile"
         add_path_if "$HOME/.bashrc"
-        [ -f "$HOME/.zshrc" ] && add_path_if "$HOME/.zshrc"
+        [ -f "$zsh_dir/.zshrc" ] && add_path_if "$zsh_dir/.zshrc"
       fi
       if [ "$path_added" = "1" ]; then
         echo "Added ~/.local/bin to your PATH (new terminals will find 'appforge')."
@@ -197,17 +238,18 @@ EOF
   if [ -d "$APP_DIR/completions" ]; then
     comp_dir="$BASE/completions"
     mkdir -p "$comp_dir"
+    zsh_dir="${ZDOTDIR:-$HOME}"
     if [ -f "$APP_DIR/completions/_appforge" ]; then
       cp "$APP_DIR/completions/_appforge" "$comp_dir/_appforge"
-      if [ -f "$HOME/.zshrc" ] || [ "$(uname -s)" = "Darwin" ]; then
+      if [ -f "$zsh_dir/.zshrc" ] || [ "$(uname -s)" = "Darwin" ]; then
         zsh_comp_block="fpath=(\"$comp_dir\" \$fpath)
 if (( \$+functions[compdef] )); then
   autoload -Uz _appforge && compdef _appforge appforge
 else
   autoload -Uz compinit && compinit -i
 fi"
-        add_managed_block "$HOME/.zshrc" "appforge:completion" "$zsh_comp_block"
-        rm -f "$HOME"/.zcompdump* 2>/dev/null || true
+        add_managed_block "$zsh_dir/.zshrc" "appforge:completion" "$zsh_comp_block"
+        rm -f "$zsh_dir"/.zcompdump* 2>/dev/null || true
       fi
     fi
     if [ -f "$APP_DIR/completions/appforge.bash" ]; then
@@ -239,30 +281,35 @@ extras() {
   fi
 }
 
-get_app_dir
-install_node
-build_appforge
-install_shim
-CLI="$APP_DIR/dist/server/src/cli.js"
-NODE="$NODE_DIR/bin/node"
+main() {
+  preflight
+  get_app_dir
+  install_node
+  build_appforge
+  install_shim
+  CLI="$APP_DIR/dist/server/src/cli.js"
+  NODE="$NODE_DIR/bin/node"
 
-if [ "${APPFORGE_MINIMAL:-}" != "1" ]; then
-  failed=0
-  "$NODE" "$CLI" setup browser || failed=1
-  if [ "${APPFORGE_AUTO_INSTALL:-}" != "1" ] && (exec < /dev/tty) 2>/dev/null; then
-    "$NODE" "$CLI" setup models < /dev/tty || failed=1
-  else
-    "$NODE" "$CLI" setup models || failed=1
+  if [ "${APPFORGE_MINIMAL:-}" != "1" ]; then
+    failed=0
+    "$NODE" "$CLI" setup browser || failed=1
+    if [ "${APPFORGE_AUTO_INSTALL:-}" != "1" ] && (exec < /dev/tty) 2>/dev/null; then
+      "$NODE" "$CLI" setup models < /dev/tty || failed=1
+    else
+      "$NODE" "$CLI" setup models || failed=1
+    fi
+    [ "$failed" = 0 ] || echo "Some downloads failed; retry later with: appforge setup"
   fi
-  [ "$failed" = 0 ] || echo "Some downloads failed; retry later with: appforge setup"
-fi
-extras
-if [ "${APPFORGE_NO_REGISTER:-}" != "1" ]; then
+  extras
+  if [ "${APPFORGE_NO_REGISTER:-}" != "1" ]; then
+    echo ""
+    "$NODE" "$CLI" register all || true
+  fi
   echo ""
-  "$NODE" "$CLI" register all || true
-fi
-echo ""
-"$NODE" "$CLI" doctor --fix || true
-echo ""
-echo "Done. Open VS Code (or Claude Code), start a chat in agent mode and ask, e.g.:"
-echo "  'Use AppForge to find an open-source habit tracker I can extend.'"
+  "$NODE" "$CLI" doctor --fix || true
+  echo ""
+  echo "Done. Open VS Code (or Claude Code), start a chat in agent mode and ask, e.g.:"
+  echo "  'Use AppForge to find an open-source habit tracker I can extend.'"
+}
+
+main "$@"

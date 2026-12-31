@@ -7,6 +7,7 @@
 # Node.js, the downloaded copy of AppForge, caches, models, browser profiles, and install-manifest.json.
 # Keeps your memory and settings by default (asks [y/N], or pass -PurgeData). A folder you cloned yourself is left alone.
 
+[CmdletBinding(PositionalBinding=$false)]
 param(
     [Alias("y")]
     [switch]$Yes,
@@ -20,12 +21,14 @@ param(
 & {
 $ErrorActionPreference = "Continue"
 $autoYes = $Yes -or ($env:APPFORGE_AUTO_UNINSTALL -eq "1")
-$base = if ($HomeDir) { $HomeDir } elseif ($env:APPFORGE_HOME) { $env:APPFORGE_HOME } else { Join-Path $env:LOCALAPPDATA "AppForge" }
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
+$base = if ($HomeDir) { $HomeDir } elseif ($env:APPFORGE_HOME) { $env:APPFORGE_HOME } else { Join-Path $localAppData "AppForge" }
 $nodeDir = Join-Path $base "node"
 $toolBin = Join-Path $env:USERPROFILE ".local\bin"
 
 function Confirm-DefaultNo([string]$question) {
     if ($autoYes) { return $true }
+    if ($env:CI -eq "1" -or $env:CI -eq "true") { return $false }
     if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { return $false }
     $answer = Read-Host "$question [y/N]"
     return ($answer -match "^\s*y(es)?\s*$")
@@ -39,8 +42,18 @@ function Remove-IfThere([string]$path) {
     }
 }
 
+function Read-Utf8Text([string]$path) {
+    return [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false))
+}
+
 function Write-Utf8NoBom([string]$path, [string]$content) {
-    [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
+    $tmp = "$path.tmp-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
+    try {
+        [IO.File]::WriteAllText($tmp, $content, [Text.UTF8Encoding]::new($false))
+        Move-Item -Path $tmp -Destination $path -Force
+    } finally {
+        if (Test-Path $tmp) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
+    }
 }
 
 # Where is the built CLI? The folder this script is in, else the downloaded copy.
@@ -49,8 +62,8 @@ foreach ($d in @($PSScriptRoot, (Join-Path $base "app"))) {
     if ($d -and (Test-Path (Join-Path $d "dist\server\src\cli.js"))) { $cli = Join-Path $d "dist\server\src\cli.js"; break }
 }
 $node = Join-Path $nodeDir "node.exe"
-if ($HomeDir -or $env:APPFORGE_HOME) {
-    Write-Host "Skipped client unregister because -HomeDir / APPFORGE_HOME was specified."
+if ($HomeDir) {
+    Write-Host "Skipped client unregister, shim, and profile cleanup because -HomeDir was specified."
 } elseif ($cli -and (Test-Path $node)) {
     & $node $cli unregister all
 } else {
@@ -60,36 +73,40 @@ if ($HomeDir -or $env:APPFORGE_HOME) {
 # Stop a running AppForge (its browser server too) so its files can be deleted.
 $nodePrefix = $nodeDir
 if (-not $nodePrefix.EndsWith("\")) { $nodePrefix += "\" }
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodePrefix, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $SkipPid } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+$running = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($nodePrefix, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $SkipPid })
+foreach ($p in $running) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+foreach ($p in $running) { Wait-Process -Id $p.ProcessId -Timeout 5 -ErrorAction SilentlyContinue }
 
-Remove-IfThere (Join-Path $toolBin "appforge.cmd")
-if ((Test-Path $toolBin) -and -not (Get-ChildItem $toolBin -Force)) {
-    Remove-Item $toolBin
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    if ($userPath) {
-        $remaining = @($userPath -split ";" | Where-Object { $_ -and $_ -ne $toolBin })
-        $nextPath = if ($remaining.Count -gt 0) { $remaining -join ";" } else { $null }
-        [Environment]::SetEnvironmentVariable("Path", $nextPath, "User")
+if (-not $HomeDir) {
+    Remove-IfThere (Join-Path $toolBin "appforge.cmd")
+    Remove-IfThere (Join-Path $toolBin "appforge.ps1")
+    if ((Test-Path $toolBin) -and -not (Get-ChildItem $toolBin -Force)) {
+        Remove-Item $toolBin
+        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        if ($userPath) {
+            $remaining = @($userPath -split ";" | Where-Object { $_ -and $_ -ne $toolBin })
+            $nextPath = if ($remaining.Count -gt 0) { $remaining -join ";" } else { $null }
+            [Environment]::SetEnvironmentVariable("Path", $nextPath, "User")
+        }
+        Write-Host "Removed $toolBin from your PATH (it was empty)."
     }
-    Write-Host "Removed $toolBin from your PATH (it was empty)."
-}
 
-# Remove managed PowerShell completion blocks.
-$docsDirs = @([Environment]::GetFolderPath('MyDocuments'), (Join-Path $env:USERPROFILE "Documents")) | Where-Object { $_ } | Select-Object -Unique
-$profileDirs = @()
-foreach ($d in $docsDirs) {
-    $profileDirs += (Join-Path $d "PowerShell\Microsoft.PowerShell_profile.ps1")
-    $profileDirs += (Join-Path $d "WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
-}
-foreach ($prof in $profileDirs) {
-    if (Test-Path $prof) {
-        $txt = Get-Content $prof -Raw
-        if ($txt -match "(?s)# >>> appforge:completion >>>.*?# <<< appforge:completion <<<") {
-            $cleaned = ($txt -replace "(?s)\r?\n?# >>> appforge:completion >>>.*?# <<< appforge:completion <<<\r?\n?", "`r`n").Trim()
-            Write-Utf8NoBom $prof ($cleaned + $(if ($cleaned) { "`r`n" } else { "" }))
-            Write-Host "Removed AppForge completion block from $prof"
+    # Remove managed PowerShell completion blocks.
+    $docsDirs = @([Environment]::GetFolderPath('MyDocuments'), (Join-Path $env:USERPROFILE "Documents")) | Where-Object { $_ } | Select-Object -Unique
+    $profileDirs = @()
+    foreach ($d in $docsDirs) {
+        $profileDirs += (Join-Path $d "PowerShell\Microsoft.PowerShell_profile.ps1")
+        $profileDirs += (Join-Path $d "WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+    }
+    foreach ($prof in $profileDirs) {
+        if (Test-Path $prof) {
+            $txt = Read-Utf8Text $prof
+            if ($txt -match "(?s)# >>> appforge:completion >>>.*?# <<< appforge:completion <<<") {
+                $cleaned = ($txt -replace "(?s)\r?\n?# >>> appforge:completion >>>.*?# <<< appforge:completion <<<\r?\n?", "`r`n").Trim()
+                Write-Utf8NoBom $prof ($cleaned + $(if ($cleaned) { "`r`n" } else { "" }))
+                Write-Host "Removed AppForge completion block from $prof"
+            }
         }
     }
 }
@@ -120,16 +137,17 @@ foreach ($name in [Environment]::GetEnvironmentVariables("User").Keys) {
     }
 }
 
-if ((Test-Path $base) -and -not (Get-ChildItem $base -Force)) { Remove-Item $base }
-if ($SkipPid -gt 0 -and (Test-Path $nodeDir)) {
-    $qNode = $nodeDir.Replace('"', '""')
-    $qBase = $base.Replace('"', '""')
-    Start-Process -FilePath "cmd.exe" -WindowStyle Hidden -ArgumentList "/c ping -n 2 127.0.0.1 >nul & rmdir /s /q `"$qNode`" & rmdir `"$qBase`"" | Out-Null
-}
-
-$camoufox = Join-Path $env:LOCALAPPDATA "camoufox"
+$camoufox = Join-Path $localAppData "camoufox"
 if (-not $KeepBrowser -and (Test-Path $camoufox) -and (Confirm-DefaultNo "Delete the Camoufox browser download ($camoufox, ~300 MB; other camofox tools use it too)?")) {
     Remove-IfThere $camoufox
+}
+
+if ((Test-Path $base) -and -not (Get-ChildItem $base -Force)) { Remove-Item $base }
+if ($SkipPid -gt 0 -and (Test-Path $nodeDir)) {
+    $escNode = $nodeDir.Replace("'", "''")
+    $escBase = $base.Replace("'", "''")
+    $psCleanup = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '$escNode' -Recurse -Force -ErrorAction SilentlyContinue; if ((Test-Path -LiteralPath '$escBase') -and -not (Get-ChildItem -LiteralPath '$escBase' -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath '$escBase' -ErrorAction SilentlyContinue }"
+    Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile -Command `"$psCleanup`"" | Out-Null
 }
 
 Write-Host ""

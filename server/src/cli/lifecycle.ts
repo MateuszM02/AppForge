@@ -195,12 +195,18 @@ export async function runDoctor(args: string[]): Promise<number> {
     const compOk = ['_appforge', 'appforge.bash', 'appforge-completer.ps1'].every((f) =>
       fs.existsSync(path.join(repoRoot, 'completions', f)),
     );
+    const { scanSyncConflicts } = await import('../../../memory/src/hippo.js');
+    const syncConflicts = scanSyncConflicts(path.join(dataDir(), 'memory')).concat(
+      process.env.APPFORGE_MEMORY_DIR && path.resolve(process.env.APPFORGE_MEMORY_DIR) !== path.resolve(dataDir(), 'memory')
+        ? scanSyncConflicts(process.env.APPFORGE_MEMORY_DIR)
+        : [],
+    );
     const checks: DoctorCheck[] = [
       { name: 'pipeline', status: s.repos.pipelineBuilt ? 'ok' : 'fail', detail: s.repos.pipelineBuilt ? 'repo search pipeline built' : 'missing dist/reporadar/headless.mjs (run `npm run build`)' },
       { name: 'github', status: s.github.tokenFound ? 'ok' : 'warn', detail: s.github.tokenFound ? 'GitHub login found' : 'no login (run `gh auth login` or set GITHUB_TOKEN)' },
       { name: 'models', status: s.repos.modelsDownloaded ? 'ok' : 'warn', detail: `${s.repos.modelProfile} profile ${s.repos.modelsDownloaded ? 'downloaded' : 'not downloaded (`appforge setup models`)'}` },
       { name: 'browser', status: s.browser.camoufoxDownloaded ? 'ok' : 'warn', detail: s.browser.camoufoxDownloaded ? 'Camoufox downloaded' : 'not downloaded (`appforge setup browser`)' },
-      { name: 'memory', status: 'ok', detail: `${st.entries} entries, ${st.usedPercent}% of limit (${st.limits.maxEntries} entries / ${st.limits.maxMB} MB)` },
+      { name: 'memory', status: syncConflicts.length ? 'warn' : 'ok', detail: `${st.entries} entries, ${st.usedPercent}% of limit (${st.limits.maxEntries} entries / ${st.limits.maxMB} MB)${syncConflicts.length ? `; ${syncConflicts.length} cloud-sync conflict file(s) found` : ''}` },
       { name: 'vscode', status: reg.vscode ? 'ok' : 'warn', detail: reg.vscode ? 'registered in VS Code' : 'not registered (`appforge register vscode`)' },
       { name: 'claude', status: reg.claude ? 'ok' : 'warn', detail: reg.claude ? 'registered in Claude Code' : 'not registered (`appforge register claude`)' },
       { name: 'completions', status: compOk ? 'ok' : 'warn', detail: compOk ? '3-shell completions present' : 'missing one or more files in completions/' },
@@ -303,10 +309,15 @@ export async function runUpdate(args: string[]): Promise<number> {
 
   const afterVer = readVersion(repoRoot);
   const headChanged = Boolean(beforeHead && afterHead && beforeHead !== afterHead);
-  if (headChanged || compareVersions(afterVer, VERSION) !== 0 || !fs.existsSync(path.join(repoRoot, 'dist', 'reporadar', 'headless.mjs'))) {
+  const pendingMarker = path.join(dataDir(), '.update-pending');
+  const hadPending = fs.existsSync(pendingMarker);
+  if (headChanged || hadPending || compareVersions(afterVer, VERSION) !== 0 || !fs.existsSync(path.join(repoRoot, 'dist', 'reporadar', 'headless.mjs'))) {
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(pendingMarker, `${afterHead || afterVer}\n`);
     console.log(`Rebuilding AppForge (${VERSION} -> ${afterVer})...`);
     if (process.platform === 'win32') {
-      const nodeDir = path.dirname(process.execPath).replace(/'/g, "''");
+      const privateNodeDir = path.join(dataDir(), 'node');
+      const nodeDir = privateNodeDir.replace(/'/g, "''");
       const psCmd = `$p = '${nodeDir}\\'; Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
       spawnSync('powershell', ['-NoProfile', '-Command', psCmd], { stdio: 'ignore', windowsHide: true });
     }
@@ -314,6 +325,7 @@ export async function runUpdate(args: string[]): Promise<number> {
     if (ciCode !== 0) return ciCode;
     const bldCode = runNpm(['run', 'build', '--silent']);
     if (bldCode !== 0) return bldCode;
+    fs.rmSync(pendingMarker, { force: true });
   }
 
   writeInstallManifest(dataDir(), { version: afterVer });
