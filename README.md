@@ -1,5 +1,18 @@
 # AppForge
 
+> [!IMPORTANT]
+> **Superseded by [AgenticContext](https://github.com/MateuszM02/AgenticContext) (v2.0.0 Core + 11 Extensions).**
+> AppForge's memory hardening, GitHub client, remote repo inspection, skills catalog, on-demand Camoufox/RepoRadar sidecars, and stdio MCP + VS Code `mcp.json` registration have been merged into AgenticContext as universal Core tools and opt-in extensions. Existing AppForge source code and tests remain here unchanged for reference.
+
+| AppForge feature / command | AgenticContext v2.0.0 replacement |
+| --- | --- |
+| Memory store (`memory_*`, `FORMAT.md`, lock/archive) | Core: `agentic-context memory` / `agent-memory` |
+| Remote repo tree/file read (`repo tree`, `repo read`) | Extension `repos`: `agentic-context ext install repos` → `agentic-context repo tree\|read` |
+| Skills & plugins browser (`skill_*`, FTS5 catalog) | Extension `skills-hub`: `agentic-context ext install skills-hub` → `agentic-context skills ...` |
+| Stealth browser (`camofox-browser`) | Extension `stealth-browser`: `agentic-context ext install stealth-browser` → `agentic-context browser ...` |
+| Semantic repo search (`RepoRadar`) | Extension `ml-repo-search`: `agentic-context ext install ml-repo-search` → `agentic-context repo ml-search` |
+| Stdio MCP server + VS Code `mcp.json` registration | Extension `mcp-bridge`: `agentic-context ext install mcp-bridge` → `agentic-context mcp serve` / `tools --agent vscode` |
+
 One local MCP server that gives any AI coding agent (GitHub Copilot in VS Code, Claude Code, Cursor, Codex,
 Gemini CLI, ...) the tools to **find, create and improve apps**:
 
