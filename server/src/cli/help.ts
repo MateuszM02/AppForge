@@ -50,7 +50,7 @@ Lifecycle:
 Data & Tools:
   config list|get|set|reset|path [--json]
   memory stats|list|recall|read|write|forget|consolidate|reindex|reset|path [--json]
-  skills sync|list|search|get|install|lint|sources [--json]
+  skills sync|list|search|get|show|install|lint|sources [--json]
   repos  search|details|compare|tree|read [--json]
 
 Settings, memory and caches live in ${dataDir()}`;
@@ -69,7 +69,7 @@ export const TOPIC_HELP: Record<string, string> = {
   update: 'appforge update [--dry-run] [--force] [--quiet-notes]\nUpdates a git install via fast-forward pull, rebuilds when version changed, and prints delta CHANGELOG notes.',
   uninstall: 'appforge uninstall [-y|--yes] [--keep-data] [--purge-data] [--keep-browser] [--home DIR]\nRuns uninstall.sh / uninstall.ps1 with the given flags. Keeps memory and config.json by default.',
   completion: 'appforge completion <zsh|bash|pwsh>\nOutputs the completion script for zsh, bash, or PowerShell.',
-  config: 'appforge config list [--json] | get <key> [--json] | set <key> <value> | reset <key|all> | path\nIn text list mode, "*" marks config.json overrides and "[env: ...]" marks active env overrides.',
+  config: 'appforge config list [--json] | get <key> [--json] | set <key> <value> | reset [key|all] [--json] | path [--json]\nIn text list mode, "*" marks config.json overrides and "[env: ...]" marks active env overrides.',
   memory: `appforge memory <subcommand>
   stats [--json]
   list [--json]
@@ -80,8 +80,8 @@ export const TOPIC_HELP: Record<string, string> = {
   forget <id> [--json]
   consolidate [--json]
   reindex [--json]
-  reset [--empty]
-  path`,
+  reset [--empty] [--json]
+  path [--json]`,
   skills: `appforge skills <subcommand>
   sync [--force] [--json]
   list [--json]
@@ -95,7 +95,7 @@ export const TOPIC_HELP: Record<string, string> = {
   search <need> [--language L] [--license MIT,Apache-2.0] [--min-stars N] [--pushed-within N] [--wait N] [--json]
   details <owner/repo> [--json]
   compare <owner/repo> <owner/repo> [...] [--json]
-  tree <owner/repo> [--path SUB] [--depth N] [--json]
+  tree <owner/repo> [--path SUB] [--depth N] [--ref REF] [--json]
   read <owner/repo> <filePath> [--ref REF] [--json]`,
 };
 

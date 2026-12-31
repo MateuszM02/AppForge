@@ -114,13 +114,11 @@ else
 fi
 
 target_node="$BASE/node/bin/node"
-killed_any=0
 ps -eo pid=,args= 2>/dev/null | while read -r pid args; do
   case "$args" in
     *"$target_node"*)
       [ -n "$SKIP_PID" ] && [ "$pid" = "$SKIP_PID" ] && continue
       kill -TERM "$pid" 2>/dev/null || true
-      killed_any=1
       ;;
   esac
 done

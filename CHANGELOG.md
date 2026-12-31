@@ -11,6 +11,18 @@ All notable changes to AppForge are recorded here. Versions follow `package.json
 - Protected corrupt `config.json` from silent overwrite in `setSetting()`/`resetSetting()`, blocked prototype keys in `merge()`, and validated `browser.port`, `repos.*` ratios/counts, and `skills.sources` entries.
 - Hardened `validateBrowserUrl()` (trailing dots, `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fe80::/10`), added `st.isFile()` check to `browser_import_cookies`, tracked `inFlight` requests in `CamofoxManager` with POSIX `SIGKILL` fallback, rotated `appforge.log` at 5 MB, and fixed `discoverTopics`, `resolveProject`, `installPlugin`, `installSkillFiles`, `clients.ts`, and `runRepos` cleanup.
 
+### Cross-OS Installers, Completions & CLI
+- Wrapped `install.sh` in `main()`, added preflight tool checks (`curl`, `tar`, SHA-256 fallback), atomic backup-swap directory moves, `gitCommit` rebuild checks via `dist/build.json`, and `ZDOTDIR` support.
+- Hardened `install.ps1` with non-ASCII-safe `appforge.cmd` + `appforge.ps1` shim, UTF-8 no-BOM reads/atomic writes for PS 5.1, `Swap-Directory`, `CI=1` handling, ARM64 detection, `$LASTEXITCODE` check, `ExecutionPolicy` warning, and `gitCommit`/bundle rebuild checks.
+- Fixed `uninstall.sh` / `uninstall.ps1` to isolate explicit `--home` / `-HomeDir` from the user's global shim/profiles/clients, honor `CI=1`, wait for running servers to flush WALs, handle PS 5.1 UTF-8 and OneDrive/missing `LOCALAPPDATA`, and defer Windows `$nodeDir` cleanup past the Camoufox prompt.
+- Fixed PowerShell `TabExpansion2` `--` flag completion, aligned 3-shell completions (`setup browser`, `skills sources`, `-h`/`--help`), and polished CLI exit codes (`--version --help`, `memory write` missing `--title`, `--body "---"`, `config path|reset --json`, `memory reset|path --json`, bad JSON exit 2, `.update-pending` marker, doctor cloud-sync conflict warnings, OneDrive profile scan in `manifest.ts`).
+
+### Token Efficiency, Performance & Structure
+- Aligned `MemoryService.recall()` token budget with the 400-char output cap, single-pass `stats()` archive sizing, pre-tokenized `consolidate()` pre-filter, capped `pipeline.ts` stats map, cached `warm()` skip, dead `licenceFilters` removal, `withTimeout()` timer cleanup, `installPlugin()` tree reuse, `skill_get` 12k cap on commands/agents, and `loadCommunityCatalog()` corrupt JSON guard.
+- Trimmed all MCP tool descriptions to `<= 250` chars (`5595 -> 4210` chars / `1472 -> 1108` est. tokens, `-24.7%`, max `230` chars).
+- Split `server/src/cli/domain.ts` into `domain-{flags,memory,skills,repos}.ts` + barrel, and extracted `memory/src/{lock,limits}.ts` from `memory/src/memory.ts`.
+- Synced `README.md`, `RepoRadar/README.md`, `AGENTS.md`, `plugin/skills/{create-app,find-app}/SKILL.md`, `help.ts`, and narrowed `.claude/hooks/version-gate.py` explicit `git add` checks.
+
 ## 0.6.1 — 2026-12-28
 
 ### CLI & Help

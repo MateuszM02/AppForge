@@ -71,7 +71,7 @@ appforge doctor
 Run the install command again, or run:
 
 ```
-appforge update [--dry-run] [--force]
+appforge update [--dry-run] [--force] [--quiet-notes]
 ```
 
 It updates the code (`git pull --ff-only`, or a fresh download for ZIP installs), rebuilds only when the version changed,
@@ -124,7 +124,7 @@ appforge update-check                              compare with GitHub
 appforge uninstall [-y|--yes] [--keep-data] [--purge-data] [--keep-browser] [--home DIR]
 appforge completion <zsh|bash|pwsh>                print shell completion script
 appforge memory stats|list|recall|read|write|forget|consolidate|reindex|reset [--empty]|path [--json]
-appforge skills sync [--force]|list|search|get|install|lint|sources [--json]
+appforge skills sync [--force]|list|search|get|show|install|lint|sources [--json]
 appforge repos search|details|compare|tree|read [--json]
 appforge config list|get <key>|set <key> <value>|reset <key|all>|path [--json]
 appforge setup [browser|models|all] [small|balanced|best]
@@ -134,7 +134,7 @@ appforge help [command]
 
 ## Tools
 
-31 tools in five groups (switch groups off in [Settings](#settings) to keep your agent's tool list short).
+32 tools in five groups (31 active by default; `browser_evaluate` is opt-in; switch groups off in [Settings](#settings) to keep your agent's tool list short).
 
 | Group | Tools |
 |---|---|

@@ -23,12 +23,25 @@ try:
         def version(text):
             return json.loads(text or "{}").get("version")
 
-        # A command that stages files first (git add, commit -a) commits the working tree, else only the index.
+        # A command that stages files first (git add, commit -a) commits those paths or the working tree, else only the index.
         # Strip quoted strings before matching so `-m "add feature"` does not count as `git add`.
         unquoted = re.sub(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', '', cmd)
-        stages = re.search(r"\bgit\b[^;&|]*\badd\b|\bcommit\b[^;&|]*\s-(a|-all)\b|\bcommit\b[^;&|]*\s-\w*a\w*\b", unquoted)
-        files = ([l[3:].split(" -> ")[-1] for l in git("status", "--porcelain").splitlines()] if stages
-                 else git("diff", "--cached", "--name-only").splitlines())
+        broad_stage = re.search(
+            r"\bgit\b[^;&|]*\badd\b[^;&|]*(\s-(?:A|u|-all|-update)\b|\s\.(?:\s|$))|\bcommit\b[^;&|]*\s-(a|-all)\b|\bcommit\b[^;&|]*\s-\w*a\w*\b",
+            unquoted,
+        )
+        add_match = re.search(r"\bgit\b[^;&|]*\badd\b([^;&|]*)", unquoted)
+        if broad_stage:
+            files = [l[3:].split(" -> ")[-1] for l in git("status", "--porcelain").splitlines()]
+        elif add_match:
+            explicit = [t for t in add_match.group(1).split() if not t.startswith("-")]
+            staged = git("diff", "--cached", "--name-only").splitlines()
+            if any(any(ch in p for ch in "*?[") for p in explicit) or not explicit:
+                files = [l[3:].split(" -> ")[-1] for l in git("status", "--porcelain").splitlines()]
+            else:
+                files = staged + explicit
+        else:
+            files = git("diff", "--cached", "--name-only").splitlines()
         if any(not NOT_APP.search(f) for f in files):
             root = git("rev-parse", "--show-toplevel").strip()
             if root:

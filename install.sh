@@ -213,7 +213,8 @@ EOF
     *)
       add_path_if() {
         rc="$1"
-        if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || { [ "$(uname -s)" = "Darwin" ] && [ "$rc" = "$HOME/.zshrc" ]; }; then
+        zsh_rc="${ZDOTDIR:-$HOME}/.zshrc"
+        if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || { [ "$(uname -s)" = "Darwin" ] && [ "$rc" = "$zsh_rc" ]; }; then
           add_managed_block "$rc" "appforge:path" 'export PATH="$HOME/.local/bin:$PATH"'
           path_added=1
         fi

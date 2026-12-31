@@ -23,59 +23,23 @@ import {
 } from './hippo.js';
 import { STARTER } from './starter.js';
 import { FORMAT_MD } from './format.js';
-import { appendArchive, round, writeMemoryIndex } from './archive.js';
+import { round, writeMemoryIndex } from './archive.js';
+import { enforceMemoryLimits, mergeStoreDuplicates } from './limits.js';
+import { withMemoryLock } from './lock.js';
 import { dirSize, writeAtomic } from '../../server/src/fs-utils.js';
+import {
+  MEMORY_KINDS,
+  ProjectMetaCache,
+  type MemoryItem,
+  type MemoryKind,
+  type MemoryLimits,
+  type ProjectRef,
+  type Scope,
+  type WriteInput,
+  type WriteResult,
+} from './store-meta.js';
 
-export const MEMORY_KINDS = ['preference', 'lesson', 'decision', 'fact', 'pattern', 'pitfall'] as const;
-export type MemoryKind = (typeof MEMORY_KINDS)[number];
-export type Scope = 'global' | 'project';
-
-export interface ProjectRef {
-  key: string;
-  name: string;
-  dir: string | null;
-  remote: string | null;
-}
-
-export interface MemoryLimits {
-  maxEntries: number;
-  maxMB: number;
-  keepArchive: boolean;
-  starterPack: boolean;
-}
-
-export interface MemoryItem {
-  id: string;
-  scope: Scope;
-  project?: string;
-  kind: MemoryKind | 'note';
-  title: string;
-  body: string;
-  tags: string[];
-  strength: number;
-  pinned: boolean;
-  created: string;
-  lastUsed: string;
-  uses: number;
-  file: string;
-}
-
-export interface WriteInput {
-  kind: MemoryKind;
-  title: string;
-  body: string;
-  tags?: string[];
-  scope: Scope;
-  project?: ProjectRef;
-  pinned?: boolean;
-}
-
-export interface WriteResult {
-  id: string;
-  duplicateOf?: string;
-  evicted: Array<{ id: string; title: string }>;
-  warnings: string[];
-}
+export { MEMORY_KINDS, type MemoryItem, type MemoryKind, type MemoryLimits, type ProjectRef, type Scope, type WriteInput, type WriteResult };
 
 interface Located {
   scope: Scope;
@@ -87,63 +51,19 @@ interface Located {
 const STARTER_TAG = 'starter';
 
 export class MemoryService {
-  private projectCache = new Map<string, { mtimeMs: number; size: number; ref: ProjectRef }>();
+  private projectCache: ProjectMetaCache;
   private opQueue: Promise<unknown> = Promise.resolve();
 
   constructor(
     readonly dir: string,
     private readonly limits: () => MemoryLimits,
-  ) {}
+  ) {
+    this.projectCache = new ProjectMetaCache(dir);
+  }
 
   /** Serializes mutating operations in-process and across processes via a stale-safe lockfile. */
   private withLock<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.opQueue.then(async () => {
-      fs.mkdirSync(this.dir, { recursive: true });
-      const lockFile = path.join(this.dir, '.appforge-memory.lock');
-      const deadline = Date.now() + 10_000;
-      let acquired = false;
-      while (!acquired) {
-        try {
-          const fd = fs.openSync(lockFile, 'wx');
-          fs.writeFileSync(fd, `${process.pid}\n${Date.now()}\n`);
-          fs.closeSync(fd);
-          acquired = true;
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-          try {
-            const st = fs.statSync(lockFile);
-            const raw = fs.readFileSync(lockFile, 'utf8');
-            const pid = Number(raw.split('\n')[0]);
-            let dead = false;
-            if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
-              try {
-                process.kill(pid, 0);
-              } catch (ke) {
-                dead = (ke as NodeJS.ErrnoException).code === 'ESRCH';
-              }
-            }
-            if (dead || Date.now() - st.mtimeMs > 30_000) {
-              fs.rmSync(lockFile, { force: true });
-              continue;
-            }
-          } catch {
-            // lock vanished between open and stat
-            continue;
-          }
-          if (Date.now() >= deadline) throw new Error(`Timed out waiting for memory lock ${lockFile}.`);
-          await new Promise((r) => setTimeout(r, 20));
-        }
-      }
-      try {
-        return await fn();
-      } finally {
-        try {
-          fs.rmSync(lockFile, { force: true });
-        } catch {
-          // ignore
-        }
-      }
-    });
+    const run = this.opQueue.then(() => withMemoryLock(this.dir, fn));
     this.opQueue = run.catch(() => undefined);
     return run;
   }
@@ -192,47 +112,15 @@ export class MemoryService {
 
   /** The project a store belongs to (PROJECT.json), cached by mtimeMs and size. */
   private readProject(key: string): ProjectRef {
-    const file = path.join(this.projectRoot(key), 'PROJECT.json');
-    try {
-      const st = fs.statSync(file);
-      const hit = this.projectCache.get(key);
-      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.ref;
-      const ref = JSON.parse(fs.readFileSync(file, 'utf8')) as ProjectRef;
-      this.projectCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, ref });
-      return ref;
-    } catch (e) {
-      this.projectCache.delete(key);
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-        process.stderr.write(`[memory] unreadable ${file}: ${e instanceof Error ? e.message : String(e)}\n`);
-      }
-      return { key, name: key, dir: null, remote: null };
-    }
+    return this.projectCache.read(key);
   }
 
   private projectName(key: string): string {
-    return this.readProject(key).name;
+    return this.projectCache.read(key).name;
   }
 
   private rememberProject(p: ProjectRef): void {
-    const root = this.projectRoot(p.key);
-    const file = path.join(root, 'PROJECT.json');
-    const serialized = JSON.stringify(p, null, 2) + '\n';
-    try {
-      if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === serialized) {
-        const st = fs.statSync(file);
-        this.projectCache.set(p.key, { mtimeMs: st.mtimeMs, size: st.size, ref: p });
-        return;
-      }
-    } catch {
-      // fall through and rewrite
-    }
-    writeAtomic(file, serialized);
-    try {
-      const st = fs.statSync(file);
-      this.projectCache.set(p.key, { mtimeMs: st.mtimeMs, size: st.size, ref: p });
-    } catch {
-      this.projectCache.delete(p.key);
-    }
+    this.projectCache.write(p);
   }
 
   /** Every store with its scope, for listing and limits. */
@@ -456,37 +344,7 @@ export class MemoryService {
   /** Merges near-duplicates (keeps the stronger one) and enforces the limits. */
   async consolidate(): Promise<{ merged: Array<{ removed: string; kept: string }>; evicted: Array<{ id: string; title: string }> }> {
     return this.withLock(async () => {
-      const merged: Array<{ removed: string; kept: string }> = [];
-      const tokSet = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
-      for (const s of this.allStores()) {
-        const items = hippoList(s.root).map((e) => ({ e, item: this.toItem(e, s), tokens: tokSet(e.content) }));
-        const gone = new Set<string>();
-        for (let i = 0; i < items.length; i++) {
-          const a = items[i]!;
-          if (gone.has(a.e.id)) continue;
-          for (let j = i + 1; j < items.length; j++) {
-            const b = items[j]!;
-            if (gone.has(b.e.id)) continue;
-            // Fast pre-check before exact hippo textOverlap() to skip disjoint pairs cheaply.
-            let shared = 0;
-            const small = a.tokens.size <= b.tokens.size ? a.tokens : b.tokens;
-            const big = a.tokens.size <= b.tokens.size ? b.tokens : a.tokens;
-            if (small.size > 0 && big.size > 0) {
-              const need = 0.7 * Math.min(a.tokens.size, b.tokens.size);
-              for (const t of small) if (big.has(t)) shared++;
-              if (shared < need) continue;
-            }
-            if (textOverlap(a.e.content, b.e.content) < 0.85) continue;
-            if (a.item.pinned && b.item.pinned) continue;
-            const [keep, drop] = a.item.pinned ? [a, b] : b.item.pinned ? [b, a] : a.item.strength >= b.item.strength ? [a, b] : [b, a];
-            await hippoForget(s.root, drop.e.id);
-            await hippoOutcome(s.root, keep.e.id, true);
-            gone.add(drop.e.id);
-            merged.push({ removed: drop.item.id, kept: keep.item.id });
-            if (gone.has(a.e.id)) break;
-          }
-        }
-      }
+      const merged = await mergeStoreDuplicates(this.allStores(), (e, s) => this.toItem(e, { ...s, hippoId: '' }));
       const evicted = await this.enforceLimits(new Set());
       this.writeIndex();
       return { merged, evicted };
@@ -512,41 +370,10 @@ export class MemoryService {
 
   // ---- limits -----------------------------------------------------------------------------------------------
 
-  /**
-   * Over the limit: the least valuable unpinned memories leave first. Value = current strength (decays when unused,
-   * grows with use and good feedback), halved for starter entries and for ones marked wrong more than helpful.
-   */
   private async enforceLimits(protect: Set<string>): Promise<Array<{ id: string; title: string }>> {
-    const { maxEntries, maxMB, keepArchive } = this.limits();
-    const maxBytes = maxMB * 1_048_576;
-    const pool: Array<{ where: Located; e: MemoryEntry; item: MemoryItem; value: number; bytes: number }> = [];
-    for (const s of this.allStores()) {
-      for (const e of hippoList(s.root)) {
-        const item = this.toItem(e, s);
-        let value = item.strength * (1 + Math.log1p(item.uses));
-        if (item.tags.includes(STARTER_TAG)) value *= 0.5;
-        if (e.outcome_negative > e.outcome_positive) value *= 0.5;
-        pool.push({ where: s, e, item, value, bytes: Buffer.byteLength(e.content) });
-      }
-    }
-    let count = pool.length;
-    let bytes = pool.reduce((n, p) => n + p.bytes, 0);
-    if (count <= maxEntries && bytes <= maxBytes) return [];
-    const victims = pool.filter((p) => !p.item.pinned && !protect.has(p.item.id)).sort((a, b) => a.value - b.value);
-    const evicted: Array<{ id: string; title: string }> = [];
-    for (const v of victims) {
-      if (count <= maxEntries && bytes <= maxBytes) break;
-      if (keepArchive) this.archive(v.item);
-      await hippoForget(v.where.root, v.e.id);
-      evicted.push({ id: v.item.id, title: v.item.title });
-      count--;
-      bytes -= v.bytes;
-    }
-    return evicted;
-  }
-
-  private archive(item: MemoryItem): void {
-    appendArchive(this.dir, item);
+    return enforceMemoryLimits(this.dir, this.allStores(), this.limits(), STARTER_TAG, protect, (e, s) =>
+      this.toItem(e, { ...s, hippoId: '' }),
+    );
   }
 
   // ---- INDEX.md ---------------------------------------------------------------------------------------------

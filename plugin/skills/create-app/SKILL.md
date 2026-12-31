@@ -6,7 +6,7 @@ license: MIT
 
 # Create an app with AppForge
 
-Needs the AppForge MCP server (tools named `memory_*`, `repo_*`, `skill_*`, `browser_*`, `forge_*`).
+Needs the AppForge MCP server (tools named `memory_*`, `repo_*`, `skill_*`, `skills_sync`, `browser_*`, `forge_*`).
 If those tools are missing, tell the user to install AppForge: https://github.com/MateuszM02/AppForge
 
 1. `memory_recall` with the goal in a few words. Apply the user's preferences and avoid recorded pitfalls.

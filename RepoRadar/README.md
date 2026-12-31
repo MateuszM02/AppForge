@@ -17,7 +17,7 @@ pipeline ([headless/pipeline.ts](headless/pipeline.ts)) that reuses upstream's m
    keeps the K most promising, a third of them the most-starred, so established projects are not crowded out.
 3. **Rerank**: a cross-encoder reads the need with each of the K (the Qwen3 instruction and the query are evaluated
    once and kept, so each repo costs only its own tokens: a third less time) and drops what it rates below 0.01, so a famous
-   but unrelated repo never shows; the 10 best by 0.15 × its score + 0.5 × popularity (log stars) + credibility and
+   but unrelated repo never shows; the 10 best by the profile's reranker weight (`0.35` for balanced/best, `1.0` for small; fallback `0.15`) × its score + 0.5 × popularity (log stars) + credibility and
    recency are the results.
 4. **Evidence**: upstream's releases, issues, contributors and health score for the 10. Nothing is sent anywhere.
 
@@ -70,12 +70,12 @@ CUDA when available, else everything runs on the CPU.
 
 | Tool | What it does | GitHub login |
 |---|---|---|
-| `repo_search` | plain-language need → ranked shortlist with fit, health, risks and how it was found. 1-3 minutes; returns a job id if it takes longer than `repos.waitSeconds` | required |
+| `repo_search` | plain-language need → ranked shortlist with fit, health, risks and how it was found. 0.5-1.5 minutes; returns a job id if it takes longer than `repos.waitSeconds` | required |
 | `repo_search_result` | results of a search that was still running | required |
 | `repo_details` | one repository: metadata, activity, releases, issues/PRs, contributors, manifests, docs signals, README excerpt, health and risk assessment | full with login; basic facts without |
 | `repo_compare` | 2-6 repositories side by side | full with login; basic without |
 | `repo_tree` | files and folders of a repository (or a folder of it) | no |
 | `repo_read_file` | text of one file, in parts for long files | no |
 
-One search makes about 20-40 GitHub GraphQL calls, which need a login (`gh auth login`, or `GITHUB_TOKEN`).
+One search makes about 100 GitHub API requests, which need a login (`gh auth login`, or `GITHUB_TOKEN`).
 `repo_tree` and `repo_read_file` use `git ls-remote`, raw.githubusercontent.com and cached file lists.
