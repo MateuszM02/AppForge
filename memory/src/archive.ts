@@ -25,11 +25,16 @@ export function appendArchive(memoryDir: string, item: MemoryItem): void {
     item.body,
     '',
   ].join('\n');
-  if (!fs.existsSync(file)) {
-    fs.writeFileSync(
-      file,
-      '# Archived AppForge memories\n\nEvicted by the size limit; not searched. Restore one by writing it again with memory_write.\n\n',
-    );
+  const header = '# Archived AppForge memories\n\nEvicted by the size limit; not searched. Restore one by writing it again with memory_write.\n\n';
+  try {
+    const fd = fs.openSync(file, 'wx');
+    try {
+      fs.writeFileSync(fd, header);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
   fs.appendFileSync(file, block + '\n');
 }
@@ -55,7 +60,7 @@ export function writeMemoryIndex(memoryDir: string, items: MemoryItem[], limits:
       lines.push('');
     }
     writeAtomic(path.join(memoryDir, 'INDEX.md'), lines.join('\n'));
-  } catch {
-    // the index is a convenience; never fail a write because of it
+  } catch (e) {
+    process.stderr.write(`[memory] could not update INDEX.md: ${e instanceof Error ? e.message : String(e)}\n`);
   }
 }

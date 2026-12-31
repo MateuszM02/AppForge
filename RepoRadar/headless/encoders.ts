@@ -219,21 +219,21 @@ async function yesRank(file: string, yes: string, query: string, docs: string[])
     const r = await p;
     clearTimeout(r.timer);
     try {
-      const tok = (t: string) => r.model.tokenize(t, true) as number[];
-      const yesId = r.model.tokenize(yes, false)[0];
-      const prefix = tok(`<|im_start|>system
-${r.model.detokenize(r.model.tokenize(query).slice(0, RERANK_QUERY_TOKENS))}<|im_end|>
-<|im_start|>user
-`);
+      const tokSpecial = (t: string) => r.model.tokenize(t, true) as number[];
+      const tokPlain = (t: string) => r.model.tokenize(t, false) as number[];
+      const yesId = tokPlain(yes)[0];
+      const sysOpen = tokSpecial('<|im_start|>system\n');
+      const userOpen = tokSpecial('<|im_end|>\n<|im_start|>user\n');
+      const asstOpen = tokSpecial('<|im_end|>\n<|im_start|>assistant\n');
+      const queryToks = tokPlain(query).slice(0, RERANK_QUERY_TOKENS);
+      const prefix = [...sysOpen, ...queryToks, ...userOpen];
       await r.seq.eraseContextTokenRanges([{ start: 0, end: r.seq.nextTokenIndex }]);
       await r.seq.evaluateWithoutGeneratingNewTokens(prefix);
       const out: number[] = [];
       for (const d of docs) {
         await r.seq.eraseContextTokenRanges([{ start: prefix.length, end: r.seq.nextTokenIndex }]);
-        const body = r.model.detokenize(r.model.tokenize(d).slice(0, RERANK_DOC_TOKENS));
-        const rest = tok(`${body}<|im_end|>
-<|im_start|>assistant
-`);
+        const docToks = tokPlain(d).slice(0, RERANK_DOC_TOKENS);
+        const rest = [...docToks, ...asstOpen];
         const res = await r.seq.controlledEvaluate([...rest.slice(0, -1), [rest.at(-1), { generateNext: { logits: { filter: { tokens: [yesId] } } } }]]);
         const logit = res.at(-1)?.next?.logits?.get(yesId) ?? -50;
         out.push(1 / (1 + Math.exp(-logit / 5)));
@@ -309,4 +309,55 @@ export async function rerank(spec: EncoderSpec, query: string, docs: string[], b
 export async function warm(spec: EncoderSpec, kind: 'embed' | 'rerank'): Promise<void> {
   if (kind === 'embed') await embed(spec, ['warm up']);
   else await rerank(spec, 'warm up', ['warm up']);
+}
+
+/** Disposes cached ONNX/GGUF models, clears idle timers, and shuts down llama.cpp cleanly. */
+export async function disposeEncoders(): Promise<void> {
+  const disposeMap = async (m: Map<string, Promise<{ model: any; context: any; timer?: NodeJS.Timeout; gen?: number }>>) => {
+    const entries = [...m.values()];
+    m.clear();
+    for (const p of entries) {
+      try {
+        const r = await p;
+        r.gen = (r.gen ?? 0) + 1;
+        if (r.timer) clearTimeout(r.timer);
+        await r.context?.dispose?.().catch(() => undefined);
+        await r.model?.dispose?.().catch(() => undefined);
+      } catch {
+        // ignore failed load during teardown
+      }
+    }
+  };
+  await disposeMap(chatRankers);
+  await disposeMap(rankers);
+  const extEntries = [...extractors.values()];
+  extractors.clear();
+  for (const p of extEntries) {
+    try {
+      const r = await p;
+      await (r.model as { dispose?: () => Promise<void> })?.dispose?.().catch(() => undefined);
+    } catch {
+      // ignore
+    }
+  }
+  const ceEntries = [...crossEncoders.values()];
+  crossEncoders.clear();
+  for (const p of ceEntries) {
+    try {
+      const r = await p;
+      await r.model?.dispose?.().catch(() => undefined);
+    } catch {
+      // ignore
+    }
+  }
+  if (llama) {
+    const p = llama;
+    llama = null;
+    try {
+      const engine = await p;
+      await engine?.dispose?.().catch(() => undefined);
+    } catch {
+      // ignore
+    }
+  }
 }

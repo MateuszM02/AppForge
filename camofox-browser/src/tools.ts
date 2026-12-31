@@ -65,14 +65,40 @@ function snapshotResult(tabId: string, s: Snapshot, prefix = '', maxChars = Infi
 const MAX_COOKIE_FILE_BYTES = 5 * 1024 * 1024;
 const BLOCKED_HOSTS = new Set([
   '169.254.169.254',
+  '169.254.170.2',
+  '100.100.100.200',
   '[::ffff:169.254.169.254]',
   '[::ffff:a9fe:a9fe]',
+  '[::ffff:a9fe:aa02]',
+  '[::ffff:6464:64c8]',
   '[fd00:ec2::254]',
   'metadata.google.internal',
   'metadata.goog',
 ]);
 
-/** Only http(s) URLs, blocking cloud instance metadata hosts before starting the browser. */
+function isBlockedIpHost(host: string): boolean {
+  if (BLOCKED_HOSTS.has(host)) return true;
+  // IPv4 link-local 169.254.0.0/16 and CGNAT/cloud metadata 100.64.0.0/10
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  // IPv6 ULA fc00::/7, link-local fe80::/10, and IPv4-mapped metadata hex ranges
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const ip6 = host.slice(1, -1);
+    if (/^f[cd][0-9a-f]{0,2}:/i.test(ip6)) return true;
+    if (/^fe[89ab][0-9a-f]?:/i.test(ip6)) return true;
+    if (/^::ffff:169\.254\./i.test(ip6) || /^::ffff:a9fe:/i.test(ip6)) return true;
+    if (/^::ffff:100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./i.test(ip6)) return true;
+    if (/^::ffff:64([4-7][0-9a-f]):/i.test(ip6)) return true;
+  }
+  return false;
+}
+
+/** Only http(s) URLs, blocking cloud instance metadata and link-local hosts before starting the browser. */
 export function validateBrowserUrl(raw: string): string {
   let u: URL;
   try {
@@ -83,8 +109,8 @@ export function validateBrowserUrl(raw: string): string {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new Error(`Only http:// and https:// URLs are allowed (got "${u.protocol}").`);
   }
-  const host = u.hostname.toLowerCase();
-  if (BLOCKED_HOSTS.has(host)) {
+  const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+  if (isBlockedIpHost(host)) {
     throw new Error(`Refusing to open metadata host "${u.hostname}".`);
   }
   return u.toString();
@@ -286,6 +312,7 @@ export function registerBrowserTools(ctx: ForgeContext): void {
     },
     safe(async (a) => {
       const st = fs.statSync(a.file);
+      if (!st.isFile()) return fail('Cookie path must be a regular file.');
       if (st.size > MAX_COOKIE_FILE_BYTES) {
         return fail(`Cookie file exceeds ${MAX_COOKIE_FILE_BYTES / (1024 * 1024)} MB limit.`);
       }

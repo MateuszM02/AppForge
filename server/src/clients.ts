@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeAtomic } from './fs-utils.js';
+import { isPlainObject, writeAtomic } from './fs-utils.js';
 import { repoRoot } from './paths.js';
 
 export const SERVER_NAME = 'appforge';
@@ -90,9 +90,13 @@ function outcome(r: 'changed' | 'unchanged', remove: boolean, before: unknown): 
 function editJson(file: string, edit: (doc: Record<string, unknown>) => boolean): 'changed' | 'unchanged' {
   const exists = fs.existsSync(file);
   const raw = exists ? fs.readFileSync(file, 'utf8') : '';
-  const doc = (raw.trim() ? parseJsonc(raw) : {}) as Record<string, unknown>;
+  const parsed: unknown = raw.trim() ? parseJsonc(raw) : {};
+  if (!isPlainObject(parsed)) throw new Error(`${file} must contain a JSON object.`);
+  const doc = parsed;
   if (!edit(doc)) return 'unchanged';
-  if (exists) fs.copyFileSync(file, `${file}.appforge-backup`);
+  if (exists && !fs.existsSync(`${file}.appforge-backup`)) {
+    fs.copyFileSync(file, `${file}.appforge-backup`);
+  }
   writeAtomic(file, JSON.stringify(doc, null, '\t') + '\n');
   return 'changed';
 }
@@ -146,7 +150,7 @@ function findClaude(): string | null {
     process.platform === 'darwin'
       ? ['/opt/homebrew/bin', '/usr/local/bin']
       : process.platform === 'win32'
-        ? [path.join(process.env.APPDATA ?? '', 'npm')]
+        ? (process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm')] : [])
         : ['/usr/local/bin'];
   const dirs = [path.join(os.homedir(), '.local', 'bin'), ...extraDirs, ...(process.env.PATH ?? '').split(path.delimiter)];
   for (const d of dirs) {

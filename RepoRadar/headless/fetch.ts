@@ -169,28 +169,41 @@ export async function discoverTopics(
   } catch {
     /* first run */
   }
-  const due = keywords.slice(0, 4).filter((k) => !cache[k] || Date.now() - cache[k].at > 7 * 86_400_000);
+  const due = keywords.slice(0, 4).filter((k) => !Object.hasOwn(cache, k) || Date.now() - cache[k]!.at > 7 * 86_400_000);
   const calls = due.length;
+  let updated = 0;
   await Promise.all(due.map(async (k) => {
-    const { data } = await deps.client.request('GET /search/topics', { q: k, per_page: 30 }).catch(() => ({ data: { items: [] } }));
-    const items = (data as { items?: { name: string; display_name?: string | null; short_description?: string | null }[] }).items ?? [];
+    let items: { name: string; display_name?: string | null; short_description?: string | null }[];
+    try {
+      const { data } = await deps.client.request('GET /search/topics', { q: k, per_page: 30 });
+      items = (data as { items?: { name: string; display_name?: string | null; short_description?: string | null }[] }).items ?? [];
+    } catch {
+      return; // do not cache transient errors for 7 days
+    }
     cache[k] = { at: Date.now(), topics: items.map((t) => ({ name: t.name, text: [t.display_name ?? t.name.replace(/-/g, ' '), t.short_description].filter(Boolean).join(': ') })) };
+    updated++;
   }));
-  if (calls) {
-    // Cap topic cache at 500 entries (drop oldest) and write atomically via temp + rename.
+  if (updated) {
+    // Cap topic cache at 500 entries (drop oldest) and write atomically via temp + fsync + rename.
     const entries = Object.entries(cache).sort((a, b) => b[1].at - a[1].at).slice(0, 500);
     const capped = Object.fromEntries(entries);
     const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     fs.mkdirSync(deps.cacheDir, { recursive: true });
     try {
-      fs.writeFileSync(tmp, JSON.stringify(capped));
+      const fd = fs.openSync(tmp, 'wx');
+      try {
+        fs.writeFileSync(fd, JSON.stringify(capped));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
       fs.renameSync(tmp, file);
     } catch (e) {
       try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
       throw e;
     }
   }
-  const found = [...new Map(keywords.flatMap((k) => cache[k]?.topics ?? []).map((t) => [t.name, t])).values()];
+  const found = [...new Map(keywords.flatMap((k) => (Object.hasOwn(cache, k) ? cache[k]!.topics : [])).map((t) => [t.name, t])).values()];
   if (!found.length) return { topics: [], queries: [], calls };
   const [needVec, ...vecs] = await deps.embed([o.need, ...found.map((t) => t.text)]);
   const scored = found.map((t, i) => ({ name: t.name, score: cosine(needVec!, vecs[i]!) })).sort((a, b) => b.score - a.score);

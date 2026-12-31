@@ -9,13 +9,28 @@ type Level = 'debug' | 'info' | 'warn' | 'error';
 const order: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 const threshold = order[(process.env.APPFORGE_LOG_LEVEL as Level) ?? 'info'] ?? 1;
 
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+
+function rotateIfLarge(logFile: string): void {
+  try {
+    const st = fs.statSync(logFile);
+    if (st.size >= MAX_LOG_BYTES) {
+      fs.renameSync(logFile, `${logFile}.1`);
+    }
+  } catch {
+    // missing or locked
+  }
+}
+
 function write(level: Level, scope: string, msg: string, extra?: unknown): void {
   if (order[level] < threshold) return;
   const tail = extra === undefined ? '' : ' ' + (extra instanceof Error ? extra.message : safeJson(extra));
   const line = `${new Date().toISOString()} ${level.toUpperCase()} [${scope}] ${msg}${tail}\n`;
   process.stderr.write(line);
   try {
-    fs.appendFileSync(path.join(paths.logs, 'appforge.log'), line);
+    const logFile = path.join(paths.logs, 'appforge.log');
+    rotateIfLarge(logFile);
+    fs.appendFileSync(logFile, line);
   } catch {
     // no logs folder yet (not installed) or not writable: stderr is enough
   }

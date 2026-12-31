@@ -2,6 +2,15 @@
 
 All notable changes to AppForge are recorded here. Versions follow `package.json`.
 
+## 0.6.2 — 2026-12-31
+
+### Security, Correctness & State/Sync Safety
+- Isolated untrusted query/doc text from ChatML special tokens in `yesRank()` (`tokenize(text, false)`) and added `disposeEncoders()` called on server shutdown and `prefetchModels()` teardown.
+- Hardened `writeAtomic()` with `fsyncSync`, mode preservation, and Windows lock retries; added `quarantineSqliteDb()` across `hippo.db`, `github.db`, `skills.db`, and `reporadar.db` plus `BEGIN IMMEDIATE` and safe `ROLLBACK` guards.
+- Added `MemoryService` in-process/cross-process lockfile, `checkpointAllRoots()` on MCP shutdown, `scanSyncConflicts()`, fixed `update()` capacity eviction and duplicate-match data loss, pinned priority in `consolidate()`, atomic `appendArchive` header creation, and `{ mtimeMs, size }` `PROJECT.json` caching.
+- Protected corrupt `config.json` from silent overwrite in `setSetting()`/`resetSetting()`, blocked prototype keys in `merge()`, and validated `browser.port`, `repos.*` ratios/counts, and `skills.sources` entries.
+- Hardened `validateBrowserUrl()` (trailing dots, `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fe80::/10`), added `st.isFile()` check to `browser_import_cookies`, tracked `inFlight` requests in `CamofoxManager` with POSIX `SIGKILL` fallback, rotated `appforge.log` at 5 MB, and fixed `discoverTopics`, `resolveProject`, `installPlugin`, `installSkillFiles`, `clients.ts`, and `runRepos` cleanup.
+
 ## 0.6.1 — 2026-12-28
 
 ### CLI & Help

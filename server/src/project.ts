@@ -96,7 +96,12 @@ export function resolveProject(explicit: string | undefined, roots: string[]): P
     return projectFromName(e);
   }
   for (const r of roots) {
-    const dir = r.startsWith('file:') ? fileURLToPath(r) : r;
+    let dir: string;
+    try {
+      dir = r.startsWith('file:') ? fileURLToPath(r) : r;
+    } catch {
+      continue;
+    }
     if (fs.existsSync(dir)) return projectFromDir(dir);
   }
   return projectFromDir(process.cwd());

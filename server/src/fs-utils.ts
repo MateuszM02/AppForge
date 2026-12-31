@@ -3,14 +3,53 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Write text atomically via a same-directory temp file + rename, cleaning up on failure. */
+/** True when `v` is a non-null plain object (not an array). */
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Synchronous sleep for short Windows rename backoff without busy-looping. */
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Write text or binary data atomically with fsync, mode preservation, and Windows lock retries. */
 export function writeAtomic(filePath: string, content: string | Buffer): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
+  let mode: number | undefined;
+  try {
+    mode = fs.statSync(filePath).mode & 0o777;
+  } catch {
+    mode = undefined;
+  }
   const tmp = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   try {
-    fs.writeFileSync(tmp, content);
-    fs.renameSync(tmp, filePath);
+    const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
+    try {
+      const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += fs.writeSync(fd, buf, offset, buf.length - offset);
+      }
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const maxAttempts = process.platform === 'win32' ? 5 : 1;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        break;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (attempt < maxAttempts && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+          sleepSyncMs(25 * attempt);
+          continue;
+        }
+        throw e;
+      }
+    }
   } catch (e) {
     try {
       fs.rmSync(tmp, { force: true });
@@ -19,6 +58,36 @@ export function writeAtomic(filePath: string, content: string | Buffer): void {
     }
     throw e;
   }
+}
+
+const CORRUPT_SQLITE_RE = /SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|not a database|file is not a database/i;
+
+export function isSqliteCorruptionError(err: unknown): boolean {
+  const msg = err instanceof Error ? `${(err as { code?: unknown }).code ?? ''} ${err.message}` : String(err);
+  return CORRUPT_SQLITE_RE.test(msg);
+}
+
+/** Move a corrupt SQLite database (plus `-wal` and `-shm` sidecars) aside to `<dbPath>.corrupt.<ts>`. */
+export function quarantineSqliteDb(dbPath: string): string | null {
+  if (!fs.existsSync(dbPath) && !fs.existsSync(`${dbPath}-wal`) && !fs.existsSync(`${dbPath}-shm`)) return null;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const baseDest = `${dbPath}.corrupt.${stamp}`;
+  let moved = false;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const src = `${dbPath}${suffix}`;
+    if (!fs.existsSync(src)) continue;
+    try {
+      fs.renameSync(src, `${baseDest}${suffix}`);
+      moved = true;
+    } catch {
+      // best effort quarantine
+    }
+  }
+  if (moved) {
+    process.stderr.write(`[sqlite] quarantined corrupt database ${dbPath} -> ${baseDest}\n`);
+    return baseDest;
+  }
+  return null;
 }
 
 /** Recursive size in bytes of a file or directory (returns 0 if missing). */

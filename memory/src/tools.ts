@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { fail, json, safe, text, type ForgeContext } from '../../server/src/context.js';
 import { getSetting, setSetting } from '../../server/src/config.js';
 import { paths } from '../../server/src/paths.js';
+import { checkpointAllRoots } from './hippo.js';
 import { MEMORY_KINDS, MemoryService, type MemoryItem, type Scope } from './memory.js';
 
 let service: MemoryService | null = null;
@@ -37,6 +38,7 @@ function line(i: MemoryItem, withBody: boolean): string {
 
 export function registerMemoryTools(ctx: ForgeContext): void {
   const { server } = ctx;
+  ctx.onClose(() => checkpointAllRoots());
   const mem = () => memoryService(ctx);
   const scopeArg = z.enum(['all', 'global', 'project']);
 

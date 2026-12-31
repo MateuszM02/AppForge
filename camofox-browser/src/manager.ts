@@ -54,6 +54,7 @@ export class CamofoxManager {
   private adminKey = crypto.randomBytes(24).toString('hex');
   private starting: Promise<void> | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
+  private inFlight = 0;
   readonly userId = 'appforge';
 
   constructor(private readonly config: () => Config) {}
@@ -145,7 +146,11 @@ export class CamofoxManager {
   /** One request to the camofox REST API (starts the server when needed). */
   async request<T = Record<string, unknown>>(method: 'GET' | 'POST' | 'DELETE', p: string, body?: unknown, opts: { auth?: 'access' | 'api'; raw?: boolean } = {}): Promise<T> {
     await this.ensure();
-    this.touch();
+    this.inFlight++;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     const key = opts.auth === 'api' ? this.apiKey : this.accessKey;
     try {
       const res = await fetch(`${this.baseUrl}${p}`, {
@@ -171,7 +176,8 @@ export class CamofoxManager {
       }
       return data as T;
     } finally {
-      this.touch();
+      this.inFlight = Math.max(0, this.inFlight - 1);
+      if (this.inFlight === 0) this.touch();
     }
   }
 
@@ -193,8 +199,31 @@ export class CamofoxManager {
       // already down
     }
     if (child.exitCode === null && child.pid) {
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-      else child.kill('SIGTERM');
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        const exited = new Promise<void>((resolve) => {
+          const onExit = () => resolve();
+          child.once('exit', onExit);
+          setTimeout(() => {
+            child.off('exit', onExit);
+            resolve();
+          }, 2000).unref();
+        });
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // already exited
+        }
+        await exited;
+        if (child.exitCode === null) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // already exited
+          }
+        }
+      }
     }
     this.child = null;
   }

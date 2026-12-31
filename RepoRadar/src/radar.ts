@@ -163,11 +163,15 @@ export async function prefetchModels(profile?: string): Promise<string[]> {
   enc.setModelsDir(paths.models);
   const c = loadConfig().repos;
   const m = resolveModels({ ...c, modelProfile: profile ?? c.modelProfile });
-  await enc.warm(spec(m.embed), 'embed');
-  if (m.rerank.gguf && !fs.existsSync(rerankPath(m.rerank)!)) {
-    const { resolveModelFile } = await import('node-llama-cpp');
-    await resolveModelFile(m.rerank.gguf.uri, { directory: path.join(paths.models, 'rerank'), fileName: m.rerank.gguf.file, cli: process.stderr.isTTY === true });
+  try {
+    await enc.warm(spec(m.embed), 'embed');
+    if (m.rerank.gguf && !fs.existsSync(rerankPath(m.rerank)!)) {
+      const { resolveModelFile } = await import('node-llama-cpp');
+      await resolveModelFile(m.rerank.gguf.uri, { directory: path.join(paths.models, 'rerank'), fileName: m.rerank.gguf.file, cli: process.stderr.isTTY === true });
+    }
+    await enc.warm(spec(m.rerank), 'rerank');
+    return [m.embed.id, m.rerank.gguf?.file ?? m.rerank.id];
+  } finally {
+    await enc.disposeEncoders();
   }
-  await enc.warm(spec(m.rerank), 'rerank');
-  return [m.embed.id, m.rerank.gguf?.file ?? m.rerank.id];
 }

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { lint } from '@skillmds/core';
 import { ghRaw, ghRawBuffer, type TreeEntry } from '../../server/src/github.js';
-import { isSafePathInside } from '../../server/src/fs-utils.js';
+import { isSafePathInside, writeAtomic } from '../../server/src/fs-utils.js';
 import type { CatalogItem, ItemLocation } from '../../skill-sources/src/catalog.js';
 
 export const CLIENTS = ['vscode', 'claude', 'cursor', 'codex', 'gemini', 'generic'] as const;
@@ -78,6 +78,11 @@ export async function installSkillFiles(
   opts: InstallOpts,
   treeAt: (loc: ItemLocation) => Promise<{ sha: string; tree: TreeEntry[] }>,
 ): Promise<Record<string, unknown>> {
+  const targetDir = resolveTargetDir(opts);
+  const dest = path.join(targetDir, safeName(item.name));
+  if (fs.existsSync(dest) && !opts.overwrite) {
+    return { installed: false, reason: `${dest} already exists; call again with overwrite=true to replace it.` };
+  }
   const loc = item.location!;
   const { sha, tree } = await treeAt(loc);
   const prefix = loc.path ? loc.path + '/' : '';
@@ -94,14 +99,12 @@ export async function installSkillFiles(
       license: item.license,
     };
   }
-  const dest = path.join(resolveTargetDir(opts), safeName(item.name));
-  if (fs.existsSync(dest) && !opts.overwrite) {
-    return { installed: false, reason: `${dest} already exists; call again with overwrite=true to replace it.` };
-  }
   const files = tree.filter((t) => t.type === 'blob' && t.path.startsWith(prefix));
   if (files.length > 300) throw new Error(`${item.name} has ${files.length} files; refusing to install that many.`);
-  const tmp = `${dest}.appforge-tmp`;
-  fs.rmSync(tmp, { recursive: true, force: true });
+  const suffix = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = `${dest}.appforge-tmp-${suffix}`;
+  const bak = `${dest}.appforge-bak-${suffix}`;
+  fs.mkdirSync(tmp, { recursive: true });
   const safeEntries: Array<{ filePath: string; target: string }> = [];
   let executableFiles = 0;
   for (const f of files) {
@@ -114,6 +117,7 @@ export async function installSkillFiles(
     if (/^(scripts|hooks)\/|\.mcp\.json$/i.test(rel) || /\.(sh|ps1|py|js|mjs|cjs|bat|cmd|exe)$/i.test(rel)) executableFiles++;
     safeEntries.push({ filePath: f.path, target });
   }
+  let movedOld = false;
   try {
     await mapPool(safeEntries, 8, async ({ filePath, target }) => {
       const buf = await ghRawBuffer(loc.owner, loc.repo, sha, filePath);
@@ -121,10 +125,24 @@ export async function installSkillFiles(
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, buf);
     });
-    fs.rmSync(dest, { recursive: true, force: true });
+    if (!fs.existsSync(path.join(tmp, 'SKILL.md'))) {
+      throw new Error(`Downloaded skill ${item.name} is missing SKILL.md.`);
+    }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (fs.existsSync(dest)) {
+      fs.renameSync(dest, bak);
+      movedOld = true;
+    }
     fs.renameSync(tmp, dest);
+    if (movedOld) fs.rmSync(bak, { recursive: true, force: true });
   } catch (e) {
+    if (movedOld && !fs.existsSync(dest) && fs.existsSync(bak)) {
+      try {
+        fs.renameSync(bak, dest);
+      } catch {
+        // leave backup for recovery
+      }
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
     throw e;
   }
@@ -162,6 +180,6 @@ export async function installMarkdownItem(item: CatalogItem, opts: InstallOpts):
   if (!isSafePathInside(root, dest)) throw new Error(`Refusing unsafe install path for ${item.name}`);
   if (fs.existsSync(dest) && !opts.overwrite) return { installed: false, reason: `${dest} already exists; pass overwrite=true.` };
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, text);
+  writeAtomic(dest, text);
   return { installed: true, kind: item.kind, path: dest, note: opts.client === 'vscode' ? 'Written to the project (.github); VS Code reads it in a new chat.' : undefined };
 }

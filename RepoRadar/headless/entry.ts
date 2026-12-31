@@ -5,7 +5,7 @@
 import { env as transformersEnv } from '@huggingface/transformers';
 import { prisma } from './prisma-shim';
 import { runAppForgeSearch, searchStats, type SearchSettings } from './pipeline';
-import { rerank, setModelsDir, type EncoderSpec } from './encoders';
+import { disposeEncoders, rerank, setModelsDir, type EncoderSpec } from './encoders';
 import { extractTerms } from './fetch';
 import { repoText } from './rank';
 import { serializeResult } from '@/lib/api/serialize';
@@ -82,7 +82,8 @@ export async function repoDetails(fullName: string, need?: string, rerankSpec?: 
   return { evidence, analysis };
 }
 
-/** Close the SQLite cache handle cleanly on server shutdown. */
+/** Close cached encoders and the SQLite cache handle cleanly on server shutdown. */
 export async function close(): Promise<void> {
+  await disposeEncoders();
   await prisma.$disconnect();
 }

@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeAtomic } from './fs-utils.js';
+import { isPlainObject, writeAtomic } from './fs-utils.js';
 import { paths } from './paths.js';
 
 export interface SkillSourceConfig {
@@ -107,23 +107,50 @@ function configMeta(file: string): { file: string; mtimeMs: number; size: number
   }
 }
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
+  return isPlainObject(v);
 }
 
 function merge<T>(base: T, over: unknown): T {
   if (!isObject(base) || !isObject(over)) return (over === undefined ? base : over) as T;
   const out: Record<string, unknown> = { ...base };
-  for (const [k, v] of Object.entries(over)) out[k] = k in out ? merge(out[k], v) : v;
+  for (const [k, v] of Object.entries(over)) {
+    if (DANGEROUS_KEYS.has(k)) continue;
+    out[k] = Object.hasOwn(out, k) ? merge(out[k], v) : v;
+  }
   return out as T;
 }
 
-function readFileConfig(): unknown {
+function readFileConfigStrict(): { data: Record<string, unknown>; corrupt: boolean; backup?: string; error?: string } {
+  let raw: string;
   try {
-    return JSON.parse(fs.readFileSync(paths.config, 'utf8'));
-  } catch {
-    return {};
+    raw = fs.readFileSync(paths.config, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { data: {}, corrupt: false };
+    return { data: {}, corrupt: true, error: e instanceof Error ? e.message : String(e) };
   }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isObject(parsed)) throw new Error('config.json root must be a JSON object.');
+    return { data: parsed, corrupt: false };
+  } catch (e) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backup = `${paths.config}.corrupt.${stamp}`;
+    try {
+      if (!fs.existsSync(backup)) fs.copyFileSync(paths.config, backup);
+    } catch {
+      // best-effort backup
+    }
+    const msg = e instanceof Error ? e.message : String(e);
+    process.stderr.write(`[config] ${paths.config} is invalid (${msg}); saved backup to ${backup}\n`);
+    return { data: {}, corrupt: true, backup, error: msg };
+  }
+}
+
+function readFileConfig(): Record<string, unknown> {
+  return readFileConfigStrict().data;
 }
 
 function coerce(raw: string, like: unknown): unknown {
@@ -205,14 +232,20 @@ export function getSetting(dotted: string): unknown {
   return parent[key];
 }
 
-const NUMBER_BOUNDS: Record<string, { min: number; exclusive?: boolean }> = {
+const NUMBER_BOUNDS: Record<string, { min: number; max?: number; exclusive?: boolean; integer?: boolean }> = {
   'memory.maxEntries': { min: 1 },
   'memory.maxMB': { min: 0, exclusive: true },
   'memory.recallBudgetTokens': { min: 100 },
   'skills.syncHours': { min: 0 },
   'browser.idleMinutes': { min: 0 },
   'browser.maxSnapshotChars': { min: 100 },
+  'browser.port': { min: 0, max: 65535, integer: true },
   'repos.waitSeconds': { min: 0 },
+  'repos.poolSize': { min: 0, integer: true },
+  'repos.rerankPool': { min: 0, integer: true },
+  'repos.minSimilarity': { min: 0, max: 1 },
+  'repos.minRerankScore': { min: 0, max: 1 },
+  'repos.rerankWeight': { min: 0, max: 1 },
   'repos.finalists': { min: 1 },
   'repos.modelIdleMinutes': { min: 0 },
 };
@@ -220,13 +253,33 @@ const NUMBER_BOUNDS: Record<string, { min: number; exclusive?: boolean }> = {
 function validateValue(dotted: string, value: unknown, like: unknown): unknown {
   if (Array.isArray(like)) {
     if (!Array.isArray(value)) throw new Error(`${dotted} must be a JSON array.`);
+    if (dotted === 'skills.sources') {
+      for (const item of value) {
+        if (
+          !isObject(item) ||
+          typeof item.key !== 'string' ||
+          typeof item.owner !== 'string' ||
+          typeof item.repo !== 'string' ||
+          (item.kind !== 'skills' && item.kind !== 'marketplace') ||
+          typeof item.enabled !== 'boolean'
+        ) {
+          throw new Error('skills.sources entries must have string key/owner/repo, kind "skills"|"marketplace", and boolean enabled.');
+        }
+      }
+    }
     return value;
   }
   if (typeof like === 'number') {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${dotted} must be a finite number.`);
     const b = NUMBER_BOUNDS[dotted];
-    if (b && (b.exclusive ? value <= b.min : value < b.min)) {
-      throw new Error(`${dotted} must be ${b.exclusive ? '>' : '>='} ${b.min}.`);
+    if (b) {
+      if (b.integer && !Number.isInteger(value)) throw new Error(`${dotted} must be an integer.`);
+      if (b.exclusive ? value <= b.min : value < b.min) {
+        throw new Error(`${dotted} must be ${b.exclusive ? '>' : '>='} ${b.min}.`);
+      }
+      if (b.max !== undefined && value > b.max) {
+        throw new Error(`${dotted} must be <= ${b.max}.`);
+      }
     }
     return value;
   }
@@ -248,7 +301,13 @@ export function setSetting(dotted: string, raw: unknown): unknown {
   const like = parent[key];
   const coerced = typeof raw === 'string' && !Array.isArray(like) && !isObject(like) ? coerce(raw, like) : raw;
   const value = validateValue(dotted, coerced, like);
-  const file = readFileConfig() as Record<string, unknown>;
+  const existing = readFileConfigStrict();
+  if (existing.corrupt) {
+    throw new Error(
+      `Refusing to overwrite corrupt ${paths.config} (${existing.error}). Fix it${existing.backup ? ` (backup: ${existing.backup})` : ''} or run \`appforge config reset all\`.`,
+    );
+  }
+  const file = existing.data;
   const parts = dotted.split('.');
   let cur: Record<string, unknown> = file;
   for (const p of parts.slice(0, -1)) {
@@ -270,7 +329,13 @@ export function resetSetting(dottedOrAll: string): void {
   }
   // Validate key exists in DEFAULTS.
   walk(structuredClone(DEFAULTS), dottedOrAll);
-  const file = readFileConfig() as Record<string, unknown>;
+  const existing = readFileConfigStrict();
+  if (existing.corrupt) {
+    throw new Error(
+      `Refusing to overwrite corrupt ${paths.config} (${existing.error}). Fix it${existing.backup ? ` (backup: ${existing.backup})` : ''} or run \`appforge config reset all\`.`,
+    );
+  }
+  const file = existing.data;
   const parts = dottedOrAll.split('.');
   let cur: Record<string, unknown> = file;
   for (const p of parts.slice(0, -1)) {

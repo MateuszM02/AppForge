@@ -319,9 +319,10 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
   }
   const wantJson = parsed.bools.has('--json');
   const { pos, values } = parsed;
-  const { ghHeadSha, ghRaw, ghTree, parseRepo } = await import('../github.js');
-
-  switch (sub) {
+  const { closeGithubCache, ghHeadSha, ghRaw, ghTree, parseRepo } = await import('../github.js');
+  let closeRadarFn: (() => Promise<void>) | null = null;
+  try {
+    switch (sub) {
     case 'search': {
       const need = pos.join(' ').trim();
       if (!need) {
@@ -332,7 +333,8 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
       const pushedWithinDays = intOpt(parsed, '--pushed-within', undefined, 1) ?? null;
       const waitSec = intOpt(parsed, '--wait', loadConfig().repos.waitSeconds, 0)!;
       const licenseArg = values.get('--license');
-      const { getSearch, startSearch } = await import('../../../RepoRadar/src/radar.js');
+      const { closeRadar, getSearch, startSearch } = await import('../../../RepoRadar/src/radar.js');
+      closeRadarFn = closeRadar;
       const id = await startSearch(need, {
         language: values.get('--language') ?? null,
         minStars,
@@ -360,7 +362,8 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
         return 2;
       }
       const { owner, repo } = parseRepo(pos[0]);
-      const { radar } = await import('../../../RepoRadar/src/radar.js');
+      const { closeRadar, radar } = await import('../../../RepoRadar/src/radar.js');
+      closeRadarFn = closeRadar;
       const d = await (await radar()).repoDetails(`${owner}/${repo}`);
       console.log(JSON.stringify(d, null, 2));
       return d ? 0 : 1;
@@ -370,7 +373,8 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
         console.error('Usage: appforge repos compare <owner/repo> <owner/repo> [...] [--json]');
         return 2;
       }
-      const { radar } = await import('../../../RepoRadar/src/radar.js');
+      const { closeRadar, radar } = await import('../../../RepoRadar/src/radar.js');
+      closeRadarFn = closeRadar;
       const r = await radar();
       const out = await Promise.all(
         pos.map(async (ref) => {
@@ -423,5 +427,9 @@ export async function runRepos(sub: string | undefined, rest: string[]): Promise
     default:
       console.error(`Unknown repos subcommand "${sub}". Run \`appforge help repos\`.`);
       return 2;
+    }
+  } finally {
+    if (closeRadarFn) await closeRadarFn().catch(() => undefined);
+    closeGithubCache();
   }
 }

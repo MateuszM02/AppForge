@@ -205,7 +205,7 @@ export class SkillBrowser {
         ...item,
         id: `${item.id}/${rel}`,
         kind: 'skill',
-        name: path.posix.basename(rel),
+        name: rel ? path.posix.basename(rel) : item.name,
         location: { ...loc, path: [loc.path, rel].filter(Boolean).join('/') },
       };
       installed.push(await this.installSkill(skillItem, opts));

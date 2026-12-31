@@ -43,18 +43,64 @@ function dbFile(): string {
 let db: DatabaseSync | null = null;
 function open(): DatabaseSync {
   if (db) return db;
-  db = new DatabaseSync(dbFile());
-  db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS docs (model TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (model, id));
-  `);
-  for (const key of INDEXED) db.exec(`CREATE INDEX IF NOT EXISTS docs_${key} ON docs (model, json_extract(data, '$.${key}'))`);
-  // Caches older than 30 days are not worth their disk space.
-  const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
-  db.prepare(`DELETE FROM docs WHERE model IN ('searchCandidateCache','repoEnrichment','modelAnalysis','searchResult','searchJob','searchQuery')
-              AND COALESCE(json_extract(data,'$.createdAt'), json_extract(data,'$.enrichedAt')) < ?`).run(cutoff);
+  const file = dbFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const initOnce = (): DatabaseSync => {
+    const conn = new DatabaseSync(file);
+    try {
+      conn.exec(`
+        PRAGMA busy_timeout = 5000;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS docs (model TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (model, id));
+      `);
+      for (const key of INDEXED) conn.exec(`CREATE INDEX IF NOT EXISTS docs_${key} ON docs (model, json_extract(data, '$.${key}'))`);
+      // Caches older than 30 days are not worth their disk space.
+      const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
+      conn.prepare(`DELETE FROM docs WHERE model IN ('searchCandidateCache','repoEnrichment','modelAnalysis','searchResult','searchJob','searchQuery')
+                  AND COALESCE(json_extract(data,'$.createdAt'), json_extract(data,'$.enrichedAt')) < ?`).run(cutoff);
+      return conn;
+    } catch (e) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+      throw e;
+    }
+  };
+  try {
+    db = initOnce();
+  } catch (e) {
+    const msg = e instanceof Error ? `${(e as { code?: unknown }).code ?? ''} ${e.message}` : String(e);
+    if (!/SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|not a database/i.test(msg)) throw e;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        if (fs.existsSync(`${file}${suffix}`)) fs.renameSync(`${file}${suffix}`, `${file}.corrupt.${stamp}${suffix}`);
+      } catch {
+        // best effort quarantine
+      }
+    }
+    db = initOnce();
+  }
   return db;
+}
+
+function withTx<T>(fn: () => T): T {
+  const conn = open();
+  conn.exec('BEGIN IMMEDIATE');
+  try {
+    const res = fn();
+    conn.exec('COMMIT');
+    return res;
+  } catch (e) {
+    try {
+      conn.exec('ROLLBACK');
+    } catch {
+      // ignore if sqlite already rolled back
+    }
+    throw e;
+  }
 }
 
 function encode(doc: Doc): string {
@@ -184,36 +230,46 @@ class Model {
   }
 
   async update(args: { where: Where; data: Doc; select?: Record<string, boolean> }): Promise<Doc> {
-    const row = this.all(args.where).find((d) => matches(d, args.where));
-    if (!row) throw new Error(`${this.name}: record to update not found`);
-    const doc = { ...row, ...args.data };
-    this.save(doc);
-    return pick(doc, args.select);
+    return withTx(() => {
+      const row = this.all(args.where).find((d) => matches(d, args.where));
+      if (!row) throw new Error(`${this.name}: record to update not found`);
+      const doc = { ...row, ...args.data };
+      this.save(doc);
+      return pick(doc, args.select);
+    });
   }
 
   async updateMany(args: { where?: Where; data: Doc }): Promise<{ count: number }> {
-    const rows = this.all(args.where).filter((d) => matches(d, args.where));
-    for (const r of rows) this.save({ ...r, ...args.data });
-    return { count: rows.length };
+    return withTx(() => {
+      const rows = this.all(args.where).filter((d) => matches(d, args.where));
+      for (const r of rows) this.save({ ...r, ...args.data });
+      return { count: rows.length };
+    });
   }
 
   async upsert(args: { where: Where; create: Doc; update: Doc; select?: Record<string, boolean> }): Promise<Doc> {
-    const row = this.all(args.where).find((d) => matches(d, args.where));
-    const doc = row ? { ...row, ...args.update } : this.withDefaults(args.create);
-    this.save(doc);
-    return pick(doc, args.select);
+    return withTx(() => {
+      const row = this.all(args.where).find((d) => matches(d, args.where));
+      const doc = row ? { ...row, ...args.update } : this.withDefaults(args.create);
+      this.save(doc);
+      return pick(doc, args.select);
+    });
   }
 
   async delete(args: { where: Where }): Promise<Doc | null> {
-    const row = this.all(args.where).find((d) => matches(d, args.where));
-    if (row) open().prepare('DELETE FROM docs WHERE model = ? AND id = ?').run(this.name, String(row.id));
-    return row ?? null;
+    return withTx(() => {
+      const row = this.all(args.where).find((d) => matches(d, args.where));
+      if (row) open().prepare('DELETE FROM docs WHERE model = ? AND id = ?').run(this.name, String(row.id));
+      return row ?? null;
+    });
   }
 
   async deleteMany(args: { where?: Where } = {}): Promise<{ count: number }> {
-    const rows = this.all(args.where).filter((d) => matches(d, args.where));
-    for (const r of rows) open().prepare('DELETE FROM docs WHERE model = ? AND id = ?').run(this.name, String(r.id));
-    return { count: rows.length };
+    return withTx(() => {
+      const rows = this.all(args.where).filter((d) => matches(d, args.where));
+      for (const r of rows) open().prepare('DELETE FROM docs WHERE model = ? AND id = ?').run(this.name, String(r.id));
+      return { count: rows.length };
+    });
   }
 
   async count(args: { where?: Where } = {}): Promise<number> {

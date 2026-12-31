@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isSqliteCorruptionError, quarantineSqliteDb } from './fs-utils.js';
 import { paths } from './paths.js';
 import { logger } from './log.js';
 import { parseTarGzHeaders, type TreeEntry } from './tar.js';
@@ -82,13 +83,33 @@ let db: DatabaseSync | null = null;
 function cacheDb(): DatabaseSync {
   if (db) return db;
   fs.mkdirSync(paths.cache, { recursive: true });
-  db = new DatabaseSync(path.join(paths.cache, 'github.db'));
-  db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS http (url TEXT PRIMARY KEY, etag TEXT, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS raw (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
-  `);
+  const file = path.join(paths.cache, 'github.db');
+  const initOnce = (): DatabaseSync => {
+    const conn = new DatabaseSync(file);
+    try {
+      conn.exec(`
+        PRAGMA busy_timeout = 5000;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS http (url TEXT PRIMARY KEY, etag TEXT, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS raw (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+      `);
+      return conn;
+    } catch (e) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+      throw e;
+    }
+  };
+  try {
+    db = initOnce();
+  } catch (e) {
+    if (!isSqliteCorruptionError(e)) throw e;
+    quarantineSqliteDb(file);
+    db = initOnce();
+  }
   return db;
 }
 

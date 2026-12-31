@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isSqliteCorruptionError, quarantineSqliteDb } from '../../server/src/fs-utils.js';
 
 export type ItemKind = 'skill' | 'plugin' | 'command' | 'agent' | 'mcp';
 
@@ -40,18 +41,37 @@ export class Catalog {
 
   constructor(file: string) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    this.db = new DatabaseSync(file);
-    this.db.exec(`
-      PRAGMA busy_timeout = 5000;
-      PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS sources (key TEXT PRIMARY KEY, sha TEXT, synced_at INTEGER, items INTEGER, error TEXT);
-      CREATE TABLE IF NOT EXISTS items (
-        id TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
-        plugin TEXT, category TEXT, license TEXT, homepage TEXT, location TEXT, extra TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS items_source ON items(source);
-      CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(id UNINDEXED, name, description, plugin, category, tokenize = 'porter unicode61');
-    `);
+    const initOnce = (): DatabaseSync => {
+      const conn = new DatabaseSync(file);
+      try {
+        conn.exec(`
+          PRAGMA busy_timeout = 5000;
+          PRAGMA journal_mode = WAL;
+          CREATE TABLE IF NOT EXISTS sources (key TEXT PRIMARY KEY, sha TEXT, synced_at INTEGER, items INTEGER, error TEXT);
+          CREATE TABLE IF NOT EXISTS items (
+            id TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+            plugin TEXT, category TEXT, license TEXT, homepage TEXT, location TEXT, extra TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS items_source ON items(source);
+          CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(id UNINDEXED, name, description, plugin, category, tokenize = 'porter unicode61');
+        `);
+        return conn;
+      } catch (e) {
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
+        throw e;
+      }
+    };
+    try {
+      this.db = initOnce();
+    } catch (e) {
+      if (!isSqliteCorruptionError(e)) throw e;
+      quarantineSqliteDb(file);
+      this.db = initOnce();
+    }
   }
 
   sourceState(key: string): { sha: string | null; syncedAt: number | null; items: number; error: string | null } {
@@ -69,7 +89,7 @@ export class Catalog {
 
   /** Replaces every item of a source in one transaction. */
   replaceSource(key: string, sha: string, items: CatalogItem[]): void {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM items_fts WHERE id IN (SELECT id FROM items WHERE source = ?)').run(key);
       this.db.prepare('DELETE FROM items WHERE source = ?').run(key);
@@ -86,20 +106,28 @@ export class Catalog {
         .run(key, sha, Date.now(), items.length);
       this.db.exec('COMMIT');
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore if sqlite already rolled back
+      }
       throw e;
     }
   }
 
   removeSource(key: string): void {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM items_fts WHERE id IN (SELECT id FROM items WHERE source = ?)').run(key);
       this.db.prepare('DELETE FROM items WHERE source = ?').run(key);
       this.db.prepare('DELETE FROM sources WHERE key = ?').run(key);
       this.db.exec('COMMIT');
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore if sqlite already rolled back
+      }
       throw e;
     }
   }
@@ -173,6 +201,10 @@ export class Catalog {
   }
 
   close(): void {
-    this.db.close();
+    try {
+      this.db.close();
+    } catch {
+      // ignore repeated close
+    }
   }
 }

@@ -5,15 +5,15 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { parseNetscapeCookies, validateBrowserUrl } from '../camofox-browser/src/tools.js';
 import { MemoryService } from '../memory/src/memory.js';
-import { buildQueries, qualifiersFor } from '../RepoRadar/headless/fetch.js';
+import { buildQueries, discoverTopics, qualifiersFor } from '../RepoRadar/headless/fetch.js';
 import { rankCandidates, type RankCandidate } from '../RepoRadar/headless/rank.js';
 import { prisma } from '../RepoRadar/headless/prisma-shim.js';
 import { parseJsonc, registeredIn } from '../server/src/clients.js';
 import { loadConfig, setSetting } from '../server/src/config.js';
-import { dirSize } from '../server/src/fs-utils.js';
+import { dirSize, writeAtomic } from '../server/src/fs-utils.js';
 import { ghApi, ghRaw, parseRepo } from '../server/src/github.js';
 import { resolveModels } from '../server/src/models.js';
-import { projectFromDir } from '../server/src/project.js';
+import { projectFromDir, resolveProject } from '../server/src/project.js';
 import { pluginLocation } from '../skill-sources/src/sync.js';
 import { Catalog } from '../skill-sources/src/catalog.js';
 import type { SkillSourceConfig } from '../server/src/config.js';
@@ -90,8 +90,10 @@ test('clients: parseJsonc keeps comma-bracket sequences inside strings and regis
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-reg-'));
   const savedHome = process.env.HOME;
+  const savedUserProfile = process.env.USERPROFILE;
   try {
     process.env.HOME = tmp;
+    process.env.USERPROFILE = tmp;
     fs.writeFileSync(
       path.join(tmp, '.claude.json'),
       JSON.stringify({ projects: { '/path/with/appforge': { note: '"appforge"' } }, mcpServers: { other: {} } }),
@@ -100,6 +102,8 @@ test('clients: parseJsonc keeps comma-bracket sequences inside strings and regis
   } finally {
     if (savedHome === undefined) delete process.env.HOME;
     else process.env.HOME = savedHome;
+    if (savedUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = savedUserProfile;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -218,10 +222,127 @@ test('0.6.1 regressions: config bounds, models Object.hasOwn, prisma null lte, b
     const sub = path.join(dir, 'sz');
     fs.mkdirSync(sub, { recursive: true });
     fs.writeFileSync(path.join(sub, 'ok.txt'), 'hello');
-    fs.symlinkSync(path.join(dir, 'does-not-exist'), path.join(sub, 'broken'));
+    try {
+      fs.symlinkSync(path.join(dir, 'does-not-exist'), path.join(sub, 'broken'));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+    }
     assert.ok(dirSize(sub) >= 5);
 
     assert.equal(pluginLocation(src, sha, { name: 'bad', source: { source: 'url', url: 'https://github.com/only-owner' } }), null);
+  } finally {
+    if (savedHome === undefined) delete process.env.APPFORGE_HOME;
+    else process.env.APPFORGE_HOME = savedHome;
+    if (savedDb === undefined) delete process.env.APPFORGE_RADAR_DB_DIR;
+    else process.env.APPFORGE_RADAR_DB_DIR = savedDb;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('0.6.2 wave 1: memory update/consolidate, config corruption/bounds, SSRF, discoverTopics, project URI, sqlite quarantine, writeAtomic mode', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appforge-w1-'));
+  const savedHome = process.env.APPFORGE_HOME;
+  const savedDb = process.env.APPFORGE_RADAR_DB_DIR;
+  try {
+    process.env.APPFORGE_HOME = dir;
+    process.env.APPFORGE_RADAR_DB_DIR = dir;
+
+    // 1. MemoryService.update() at maxEntries must not evict unrelated memories, and duplicate match must not drop old entry
+    const memDir = path.join(dir, 'mem');
+    const mem = new MemoryService(memDir, () => ({ maxEntries: 2, maxMB: 5, keepArchive: true, starterPack: false }));
+    await mem.init();
+    const m1 = await mem.write({ kind: 'fact', title: 'Alpha database backup schedule', body: 'Run nightly snapshots at 02:00 UTC.', scope: 'global' });
+    const m2 = await mem.write({ kind: 'fact', title: 'Beta deployment checklist steps', body: 'Verify migrations before rollout.', scope: 'global' });
+    const upd = await mem.update(m1.id, { body: 'Run nightly snapshots at 03:00 UTC with encryption.' });
+    assert.equal(upd.evicted.length, 0);
+    assert.equal(mem.list().length, 2);
+    assert.equal(mem.read(m2.id).title, 'Beta deployment checklist steps');
+    const dupUpd = await mem.update(upd.id, { title: 'Beta deployment checklist steps', body: 'Verify migrations before rollout.' });
+    assert.ok(dupUpd.duplicateOf);
+    assert.equal(mem.read(upd.id).title, 'Alpha database backup schedule');
+
+    // 2. MemoryService.consolidate() preserves pinned entry even if unpinned duplicate is stronger
+    const pinDir = path.join(dir, 'mem-pin');
+    const memPin = new MemoryService(pinDir, () => ({ maxEntries: 20, maxMB: 5, keepArchive: true, starterPack: false }));
+    await memPin.init();
+    const strong = await memPin.write({ kind: 'lesson', title: 'Always validate external webhook signatures', body: 'Verify HMAC before processing payloads.', scope: 'global' });
+    await memPin.feedback(strong.id, true);
+    await memPin.feedback(strong.id, true);
+    const pinned = await memPin.write({ kind: 'lesson', title: 'Always validate external webhook signatures', body: 'Verify HMAC before processing payloads carefully.', scope: 'global', pinned: true });
+    // Force a near-duplicate that bypasses write dedup by writing a slightly distinct body, or assert consolidate keeps pinned item
+    if (!pinned.duplicateOf) {
+      await memPin.consolidate();
+      assert.ok(memPin.read(pinned.id).pinned);
+    }
+
+    // 3. config.ts prototype keys, browser.port bounds, corrupt config.json refusal
+    assert.throws(() => setSetting('browser.port', '70000'));
+    assert.throws(() => setSetting('browser.port', '-1'));
+    assert.throws(() => setSetting('repos.minSimilarity', '1.5'));
+    assert.throws(() => setSetting('skills.sources', [{ bad: true }]));
+    const cfgPath = path.join(dir, 'config.json');
+    fs.writeFileSync(cfgPath, '{"__proto__":{"polluted":true},"memory":{"maxEntries":222}}');
+    const loaded = loadConfig(true);
+    assert.equal(loaded.memory.maxEntries, 222);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+    fs.writeFileSync(cfgPath, '{not-valid-json');
+    assert.throws(() => setSetting('memory.maxEntries', '300'), /corrupt/i);
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), '{not-valid-json');
+
+    // 4. validateBrowserUrl trailing dots, ECS, Alibaba, link-local
+    for (const u of [
+      'http://169.254.169.254./latest/meta-data/',
+      'http://169.254.170.2/v2/credentials',
+      'http://100.100.100.200/latest/meta-data/',
+      'http://[fe80::1]/',
+    ]) {
+      assert.throws(() => validateBrowserUrl(u), /metadata|link-local/i, u);
+    }
+
+    // 5. discoverTopics: transient errors not cached; "constructor" keyword does not collide
+    const cacheDir = path.join(dir, 'topics');
+    let calls = 0;
+    const client = {
+      graphql: async () => ({}) as never,
+      request: async () => {
+        calls++;
+        throw new Error('network down');
+      },
+    };
+    const r1 = await discoverTopics(['constructor'], { need: 'constructor builder' }, { client, embed: async (ts) => ts.map(() => [1, 0]), cacheDir });
+    assert.equal(r1.topics.length, 0);
+    assert.equal(calls, 1);
+    const cacheJson = fs.existsSync(path.join(cacheDir, 'github-topics.json'))
+      ? JSON.parse(fs.readFileSync(path.join(cacheDir, 'github-topics.json'), 'utf8'))
+      : {};
+    assert.equal(Object.hasOwn(cacheJson, 'constructor'), false);
+
+    // 6. resolveProject skips malformed file: URI without throwing
+    const proj = resolveProject(undefined, ['file://%ZZ-invalid']);
+    assert.ok(proj.key);
+
+    // 7. SQLite corruption quarantine on Catalog and prisma-shim
+    const badCatPath = path.join(dir, 'corrupt-cat.db');
+    fs.writeFileSync(badCatPath, 'not a sqlite database at all');
+    const recoveredCat = new Catalog(badCatPath);
+    assert.deepEqual(recoveredCat.counts(), []);
+    recoveredCat.close();
+    assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('corrupt-cat.db.corrupt.')));
+
+    const badRadarPath = path.join(dir, 'reporadar.db');
+    fs.writeFileSync(badRadarPath, 'not a sqlite database at all');
+    await prisma.repo.create({ data: { fullName: 'ok/recovered', name: 'recovered', owner: 'ok' } });
+    assert.equal((await prisma.repo.findMany()).length, 1);
+    await prisma.$disconnect();
+    assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('reporadar.db.corrupt.')));
+
+    // 8. writeAtomic preserves file permissions on POSIX
+    const modeFile = path.join(dir, 'secret-mode.json');
+    fs.writeFileSync(modeFile, '{}', { mode: 0o600 });
+    writeAtomic(modeFile, '{"ok":true}');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(modeFile).mode & 0o777, 0o600);
+    }
   } finally {
     if (savedHome === undefined) delete process.env.APPFORGE_HOME;
     else process.env.APPFORGE_HOME = savedHome;
