@@ -310,9 +310,18 @@ export function loadCommunityCatalog(catalog: Catalog, file: string): SyncReport
   const stat = fs.statSync(file);
   const version = `local-${stat.size}-${Math.round(stat.mtimeMs)}`;
   if (catalog.sourceState(key).sha === version) return { source: key, status: 'unchanged', items: catalog.sourceState(key).items };
-  const data = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+  let data: {
     skills: Array<{ id: string; name: string; description: string; tags: string[]; owner: string; repoName: string; branch: string; repoPath: string; repoLabel: string }>;
   };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as typeof data;
+    if (!Array.isArray(parsed?.skills)) throw new Error('missing skills array');
+    data = parsed;
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    process.stderr.write(`[skills] unreadable community catalog ${file}: ${error}\n`);
+    return { source: key, status: 'failed', error, items: catalog.sourceState(key).items };
+  }
   const items: CatalogItem[] = data.skills.map((s) => ({
     id: `community/skill/${s.id}`,
     source: key,

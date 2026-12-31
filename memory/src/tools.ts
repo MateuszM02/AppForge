@@ -47,9 +47,7 @@ export function registerMemoryTools(ctx: ForgeContext): void {
     {
       title: 'Recall memories',
       description:
-        'Search the long-term memory (user preferences, lessons, decisions, pitfalls) for what is relevant to a task. ' +
-        'Call it at the start of a task with a few words describing it. Returns the best matches with short bodies, ' +
-        'cut to a token budget; use memory_read for a full entry. Each recall makes the returned memories a bit stronger.',
+        'Search long-term memory (preferences, lessons, decisions, pitfalls) for a task. Returns top matches with short bodies within budgetTokens; use memory_read for full text.',
       inputSchema: {
         query: z.string().min(1).describe('A few words about the task or question, e.g. "deploy python app windows installer".'),
         scope: scopeArg.optional().describe('all (default): global + current project; global; project.'),
@@ -90,10 +88,7 @@ export function registerMemoryTools(ctx: ForgeContext): void {
     {
       title: 'Save a memory',
       description:
-        'Save something worth remembering for future sessions: a user preference, a lesson learned, a decision and its ' +
-        'reason, a stable fact, a pattern that worked, or a pitfall. One idea per memory, short and specific. Never ' +
-        'store secrets. A near-identical memory is strengthened instead of duplicated. Scope defaults to global for ' +
-        'preference/lesson/pattern/pitfall and to the current project for decision/fact.',
+        'Save a concise preference, lesson, decision, fact, pattern, or pitfall (never secrets). Near-duplicates strengthen the existing entry. Scope defaults to global for preference/lesson/pattern/pitfall, else project.',
       inputSchema: {
         kind: z.enum(MEMORY_KINDS),
         title: z.string().min(3).max(200).describe('One line saying what it is about.'),

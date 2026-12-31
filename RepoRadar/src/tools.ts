@@ -31,33 +31,12 @@ function formatResult(r: RadarResult): string {
   return [head, desc, scores, summary, risks.length ? `   risks: ${risks.join('; ')}` : '', pushed, `   ${r.repo.url ?? ''}`].filter(Boolean).join('\n');
 }
 
-/**
- * Licences asked for per search. RepoRadar only prefers them (a mismatch scores lower); the tool promises
- * "allowed licences", so other licences are left out here, and the answer says how many.
- */
-const MAX_LICENCE_FILTERS = 100;
-const licenceFilters = new Map<string, string[]>();
-
-function rememberLicenceFilter(id: string, licenses: string[]): void {
-  if (licenceFilters.size >= MAX_LICENCE_FILTERS) {
-    const oldest = licenceFilters.keys().next().value;
-    if (oldest !== undefined) licenceFilters.delete(oldest);
-  }
-  licenceFilters.set(id, licenses);
-}
-
 function formatSearch(s: RadarSearch): string {
   if (s.status === 'failed') return `Search ${s.searchId} failed: ${s.error ?? 'unknown error'}`;
   if (s.status !== 'completed') return `Search ${s.searchId} is still running (${s.stage ?? s.status}, ${s.progress}%). Call repo_search_result with this id in a little while.`;
-  const allowed = licenceFilters.get(s.searchId)?.map((l) => l.toLowerCase());
-  const results = allowed ? s.results.filter((r) => allowed.includes((r.repo.license ?? '').toLowerCase())) : s.results;
-  const others = s.results.filter((r) => !results.includes(r));
-  const hiddenNote = others.length
-    ? `\n\n(${others.length} more matched but have other licences: ${[...new Set(others.map((r) => r.repo.license ?? 'none'))].join(', ')}.)`
-    : '';
   const footer = s.stats ? `\n\n${formatStats(s.stats)}` : '';
-  if (!results.length) return `No good matches for "${s.prompt}". Try describing the need differently or loosen the filters.${hiddenNote}${footer}`;
-  return `Best matches for "${s.prompt}" (scores 0-1; fit = matches the need, future = maintenance outlook, underrated = good but little known):\n\n${results.map(formatResult).join('\n\n')}${hiddenNote}\n\nNext: repo_details or repo_read_file to look closer.${footer}`;
+  if (!s.results.length) return `No good matches for "${s.prompt}". Try describing the need differently or loosen the filters.${footer}`;
+  return `Best matches for "${s.prompt}" (scores 0-1; fit = matches the need, future = maintenance outlook, underrated = good but little known):\n\n${s.results.map(formatResult).join('\n\n')}\n\nNext: repo_details or repo_read_file to look closer.${footer}`;
 }
 
 /** One line on what each stage did, so the agent (and the user) can judge how far to trust the list. */
@@ -89,12 +68,21 @@ async function waitFor(id: string, seconds: number, extra: Extra): Promise<Radar
   return last;
 }
 
-/** Rejects when `p` takes longer than `ms`, so a tool never hangs on GitHub's rate limiter. */
+/** Rejects when `p` takes longer than `ms`, clearing the timer when settled so no handle lingers. */
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
   return Promise.race([
     p,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} took longer than ${ms / 1000} s (GitHub may be rate-limiting; check forge_status).`)), ms).unref()),
-  ]);
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${what} took longer than ${ms / 1000} s (GitHub may be rate-limiting; check forge_status).`)),
+        ms,
+      );
+      timer.unref();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 /** RepoRadar's evidence and assessment for one repository (needs a GitHub login), never waiting forever. */
@@ -132,11 +120,7 @@ export function registerRepoTools(ctx: ForgeContext): void {
     {
       title: 'Find open-source projects',
       description:
-        'Find GitHub repositories by what they should do, not by name ("self-hosted markdown wiki with git sync", ' +
-        '"alternative to Firebase Auth for Next.js"). Searches GitHub several ways plus awesome-lists and package registries, ' +
-        'then narrows a pool of up to a few thousand repositories with local models (an embedding model and a cross-encoder, ' +
-        'both on this computer) and flags risks from evidence (releases, issues, contributors). Takes 0.5-1.5 ' +
-        'minutes; if it is not done in time you get an id for repo_search_result. Use before building something new.',
+        'Find GitHub repositories by what they should do using GitHub search, awesome-lists, and local embedding + reranker models, with maintenance/risk scoring. Takes 0.5-1.5 min; returns an id for repo_search_result if still running.',
       inputSchema: {
         need: z.string().min(3).describe('What the project should do, in plain words.'),
         language: z.string().optional().describe('Programming language, e.g. TypeScript.'),
@@ -155,7 +139,6 @@ export function registerRepoTools(ctx: ForgeContext): void {
         license: a.license,
         includeSmallProjects: a.includeSmallProjects,
       });
-      if (a.license?.length) rememberLicenceFilter(id, a.license);
       const res = await waitFor(id, ctx.config().repos.waitSeconds, extra);
       return text(res ? formatSearch(res) : `Search started: ${id}. Call repo_search_result with this id.`);
     }),

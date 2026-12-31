@@ -342,7 +342,8 @@ export class MemoryService {
     const out: MemoryItem[] & { truncated?: number } = [];
     let used = 0;
     for (const { item } of hits.slice(0, limit)) {
-      const cost = Math.ceil((item.title.length + item.body.length + 60) / 4);
+      // Match memory_recall tool output truncation (400 chars in memory/src/tools.ts).
+      const cost = Math.ceil((item.title.length + Math.min(item.body.length, 400) + 60) / 4);
       if (out.length > 0 && used + cost > opts.budgetTokens) {
         out.truncated = (out.truncated ?? 0) + 1;
         continue;
@@ -428,16 +429,26 @@ export class MemoryService {
       const k = i.scope === 'global' ? 'global' : `project ${i.project}`;
       byScope[k] = (byScope[k] ?? 0) + 1;
     }
+    const archiveBytes = dirSize(path.join(this.dir, 'archive'));
+    let otherBytes = 0;
+    try {
+      for (const d of fs.readdirSync(this.dir, { withFileTypes: true })) {
+        if (d.name === 'archive') continue;
+        otherBytes += dirSize(path.join(this.dir, d.name));
+      }
+    } catch {
+      // unreadable dir
+    }
     return {
       entries: items.length,
       textMB: round(bytes / 1_048_576, 3),
-      diskMB: round(dirSize(this.dir) / 1_048_576, 2),
+      diskMB: round((otherBytes + archiveBytes) / 1_048_576, 2),
       limits: { maxEntries: limits.maxEntries, maxMB: limits.maxMB },
       usedPercent: round(Math.max(items.length / limits.maxEntries, bytes / 1_048_576 / limits.maxMB) * 100, 1),
       byScope,
       starter: items.filter((i) => i.tags.includes(STARTER_TAG)).length,
       pinned: items.filter((i) => i.pinned).length,
-      archiveMB: round(dirSize(path.join(this.dir, 'archive')) / 1_048_576, 2),
+      archiveMB: round(archiveBytes / 1_048_576, 2),
       folder: this.dir,
     };
   }
@@ -446,14 +457,25 @@ export class MemoryService {
   async consolidate(): Promise<{ merged: Array<{ removed: string; kept: string }>; evicted: Array<{ id: string; title: string }> }> {
     return this.withLock(async () => {
       const merged: Array<{ removed: string; kept: string }> = [];
+      const tokSet = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
       for (const s of this.allStores()) {
-        const items = hippoList(s.root).map((e) => ({ e, item: this.toItem(e, s) }));
+        const items = hippoList(s.root).map((e) => ({ e, item: this.toItem(e, s), tokens: tokSet(e.content) }));
         const gone = new Set<string>();
         for (let i = 0; i < items.length; i++) {
+          const a = items[i]!;
+          if (gone.has(a.e.id)) continue;
           for (let j = i + 1; j < items.length; j++) {
-            const a = items[i]!;
             const b = items[j]!;
-            if (gone.has(a.e.id) || gone.has(b.e.id)) continue;
+            if (gone.has(b.e.id)) continue;
+            // Fast pre-check before exact hippo textOverlap() to skip disjoint pairs cheaply.
+            let shared = 0;
+            const small = a.tokens.size <= b.tokens.size ? a.tokens : b.tokens;
+            const big = a.tokens.size <= b.tokens.size ? b.tokens : a.tokens;
+            if (small.size > 0 && big.size > 0) {
+              const need = 0.7 * Math.min(a.tokens.size, b.tokens.size);
+              for (const t of small) if (big.has(t)) shared++;
+              if (shared < need) continue;
+            }
             if (textOverlap(a.e.content, b.e.content) < 0.85) continue;
             if (a.item.pinned && b.item.pinned) continue;
             const [keep, drop] = a.item.pinned ? [a, b] : b.item.pinned ? [b, a] : a.item.strength >= b.item.strength ? [a, b] : [b, a];
@@ -461,6 +483,7 @@ export class MemoryService {
             await hippoOutcome(s.root, keep.e.id, true);
             gone.add(drop.e.id);
             merged.push({ removed: drop.item.id, kept: keep.item.id });
+            if (gone.has(a.e.id)) break;
           }
         }
       }

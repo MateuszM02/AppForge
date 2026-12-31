@@ -305,10 +305,18 @@ export async function rerank(spec: EncoderSpec, query: string, docs: string[], b
   return out;
 }
 
-/** Loads (and on first use downloads) a model without scoring anything. */
+/** Loads (and on first use downloads) a model once; skips dummy inference when already cached. */
 export async function warm(spec: EncoderSpec, kind: 'embed' | 'rerank'): Promise<void> {
-  if (kind === 'embed') await embed(spec, ['warm up']);
-  else await rerank(spec, 'warm up', ['warm up']);
+  if (kind === 'embed') {
+    const key = `${spec.id}|${spec.dtype ?? 'q8'}`;
+    if (extractors.has(key)) return;
+    await embed(spec, ['warm up']);
+  } else {
+    if (spec.gguf && spec.yes && chatRankers.has(spec.gguf)) return;
+    if (spec.gguf && !spec.yes && rankers.has(spec.gguf)) return;
+    if (!spec.gguf && crossEncoders.has(`${spec.id}|${spec.dtype ?? 'q8'}`)) return;
+    await rerank(spec, 'warm up', ['warm up']);
+  }
 }
 
 /** Disposes cached ONNX/GGUF models, clears idle timers, and shuts down llama.cpp cleanly. */

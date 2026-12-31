@@ -49,8 +49,17 @@ export interface SearchStats {
   seconds: Record<string, number>;
 }
 
+const MAX_STATS_ENTRIES = 100;
 const stats = new Map<string, SearchStats>();
 export const searchStats = (id: string): SearchStats | null => stats.get(id) ?? null;
+
+function rememberStats(id: string, st: SearchStats): void {
+  if (stats.size >= MAX_STATS_ENTRIES) {
+    const oldest = stats.keys().next().value;
+    if (oldest !== undefined) stats.delete(oldest);
+  }
+  stats.set(id, st);
+}
 
 const setJob = (id: string, data: { status?: string; stage?: string; progress?: number; error?: string }) =>
   prisma.searchJob.updateMany({ where: { searchQueryId: id }, data });
@@ -103,7 +112,7 @@ async function readmeHeads(names: string[]): Promise<Map<string, string>> {
 export async function runAppForgeSearch(id: string, prompt: string, filters: SearchFilters, s: SearchSettings): Promise<void> {
   const log = createLogger(`pipeline:${id.slice(0, 8)}`);
   const st: SearchStats = { queries: [], topics: [], expansion: [], pool: 0, githubCalls: 0, rank: null, seconds: {} };
-  stats.set(id, st);
+  rememberStats(id, st);
   const timed = async <T>(stage: string, run: () => Promise<T>): Promise<T> => {
     const t = Date.now();
     const done = log.time(stage);

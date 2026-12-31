@@ -133,7 +133,13 @@ export class SkillBrowser {
     } else if (item.kind === 'mcp') {
       out.content = item.extra.server;
     } else {
-      out.content = await ghRaw(loc.owner, loc.repo, loc.ref, loc.path);
+      const raw = await ghRaw(loc.owner, loc.repo, loc.ref, loc.path);
+      if (raw && raw.length > 12_000) {
+        out.content = truncate(raw, 12_000);
+        out.truncated = true;
+      } else {
+        out.content = raw;
+      }
     }
     return out;
   }
@@ -175,8 +181,12 @@ export class SkillBrowser {
     return dirs.user;
   }
 
-  private async installSkill(item: CatalogItem, opts: InstallOpts): Promise<Record<string, unknown>> {
-    return installSkillFiles(item, opts, (loc) => this.treeAt(loc));
+  private async installSkill(
+    item: CatalogItem,
+    opts: InstallOpts,
+    resolved?: { sha: string; tree: TreeEntry[] },
+  ): Promise<Record<string, unknown>> {
+    return installSkillFiles(item, opts, async (loc) => resolved ?? this.treeAt(loc));
   }
 
   private async installPlugin(
@@ -196,9 +206,10 @@ export class SkillBrowser {
       };
     }
     // Other clients: install the plugin's skills one by one; commands/agents/MCP servers are listed for the user.
+    const loc = item.location!;
+    const resolved = await this.treeAt(loc);
     const details = await this.details(item.id);
     const comps = details.components as { skills: string[]; commands: string[]; agents: string[]; mcp: unknown; hooks: boolean } | undefined;
-    const loc = item.location!;
     const installed: unknown[] = [];
     for (const rel of comps?.skills ?? []) {
       const skillItem: CatalogItem = {
@@ -208,7 +219,7 @@ export class SkillBrowser {
         name: rel ? path.posix.basename(rel) : item.name,
         location: { ...loc, path: [loc.path, rel].filter(Boolean).join('/') },
       };
-      installed.push(await this.installSkill(skillItem, opts));
+      installed.push(await this.installSkill(skillItem, opts, resolved));
     }
     return {
       installedSkills: installed,

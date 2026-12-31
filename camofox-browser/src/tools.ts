@@ -156,9 +156,7 @@ export function registerBrowserTools(ctx: ForgeContext): void {
     {
       title: 'Open a page',
       description:
-        'Open a URL in a new tab of a stealth browser (Camoufox; gets past most bot checks, e.g. Google, Cloudflare). ' +
-        'Returns the tab id and an accessibility snapshot of the page: text plus element refs (e1, e2, ...) for browser_act. ' +
-        'Use it to read docs, READMEs, issue threads and sites that block plain HTTP clients.',
+        'Open a URL in a stealth browser tab (Camoufox) and return its tab id plus accessibility snapshot with element refs (e1, e2, ...) for browser_act.',
       inputSchema: {
         url: z.string().describe('Full URL, e.g. https://example.com'),
         session: z.string().optional().describe('Separate cookie jar, e.g. per site or account. Default: one shared session.'),

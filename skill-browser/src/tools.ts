@@ -37,9 +37,7 @@ export function registerSkillTools(ctx: ForgeContext): void {
     {
       title: 'Search skills and plugins',
       description:
-        "Search agent skills (SKILL.md folders), Claude plugins and their commands, agents and MCP servers. Sources: Anthropic's " +
-        'anthropics/skills and anthropics/claude-plugins-official by default (more with skill_sources). Use before a ' +
-        'specialised task (documents, testing, design, MCP servers, deployment, ...). Then skill_get to read one, skill_install to add it.',
+        'Search agent skills (SKILL.md), Claude plugins, commands, agents, and MCP servers across enabled sources (skill_sources). Follow with skill_get or skill_install.',
       inputSchema: {
         query: z.string().describe('What the skill should do, e.g. "fill pdf forms" or "playwright web testing". Empty lists everything.'),
         kind: z.enum(KINDS).optional().describe('Only this kind of item.'),
@@ -75,10 +73,7 @@ export function registerSkillTools(ctx: ForgeContext): void {
     {
       title: 'Install a skill or plugin',
       description:
-        'Install for a client. Skills are copied into the client\'s skills folder (vscode: ~/.copilot/skills or ' +
-        '.github/skills; claude: ~/.claude/skills or .claude/skills; ...). Plugins: Claude Code gets the /plugin ' +
-        'commands to run; other clients get the plugin\'s skills installed. Never runs code from the skill. A skill that downloads ' +
-        'from untrusted places or reads secrets needs acceptRisks=true, which you should only pass after the user agreed.',
+        'Copy a skill into a client skills folder (never runs code). Plugins return /plugin commands for Claude or install their skills elsewhere. Flagged skills require acceptRisks=true after user approval.',
       inputSchema: {
         id: z.string(),
         client: z.enum(CLIENTS).describe('The agent that should use it: vscode (Copilot), claude (Claude Code), cursor, codex, gemini, generic (.agents/skills).'),
@@ -125,9 +120,7 @@ export function registerSkillTools(ctx: ForgeContext): void {
     {
       title: 'Manage skill sources',
       description:
-        'List, add, enable, disable or remove skill sources. A source is a GitHub repo with SKILL.md folders (kind "skills") ' +
-        'or a Claude plugin marketplace (kind "marketplace"). "community" turns on the bundled catalog of ~9,000 community skills. ' +
-        'Change sources only when the user asks.',
+        'List, add, enable, disable, or remove skill sources (GitHub "skills" or "marketplace" repos; "community" toggles the bundled ~9k catalog). Change only when asked.',
       inputSchema: {
         action: z.enum(['list', 'add', 'enable', 'disable', 'remove']),
         key: z.string().optional().describe('Source key; for add, a short name of your choice.'),
